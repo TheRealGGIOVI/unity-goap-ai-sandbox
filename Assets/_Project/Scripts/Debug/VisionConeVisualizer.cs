@@ -1,0 +1,135 @@
+using System.Collections.Generic;
+using GoapSandbox.Agents;
+using UnityEngine;
+
+namespace GoapSandbox.DebugTools
+{
+    /// <summary>
+    /// Renders a real-time raycast-clipped 3D vision cone on the ground for a TacticalGoapAgent,
+    /// color-coded by AI alert state (Cyan = Patrol, Amber = Investigate, Red = Combat).
+    /// </summary>
+    [RequireComponent(typeof(AgentSensors))]
+    public sealed class VisionConeVisualizer : MonoBehaviour
+    {
+        [SerializeField] private int rayCount = 36;
+        [SerializeField] private float heightOffset = 0.08f;
+
+        private AgentSensors _sensors;
+        private MeshFilter _meshFilter;
+        private MeshRenderer _meshRenderer;
+        private Mesh _mesh;
+        private Material _material;
+
+        private static readonly Color PatrolColor = new Color(0.05f, 0.85f, 1f, 0.22f);
+        private static readonly Color AlertColor = new Color(1f, 0.78f, 0.1f, 0.30f);
+        private static readonly Color CombatColor = new Color(1f, 0.15f, 0.32f, 0.38f);
+
+        private void Awake()
+        {
+            _sensors = GetComponent<AgentSensors>();
+
+            var coneObj = new GameObject("VisionConeMesh");
+            coneObj.transform.SetParent(transform, false);
+            coneObj.transform.localPosition = new Vector3(0f, heightOffset, 0f);
+
+            _meshFilter = coneObj.AddComponent<MeshFilter>();
+            _meshRenderer = coneObj.AddComponent<MeshRenderer>();
+
+            _mesh = new Mesh { name = "VisionCone" };
+            _mesh.MarkDynamic();
+            _meshFilter.mesh = _mesh;
+
+            Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            _material = new Material(shader);
+            ConfigureTransparentMaterial(_material);
+            _material.color = PatrolColor;
+            _meshRenderer.material = _material;
+            _meshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            _meshRenderer.receiveShadows = false;
+        }
+
+        private void LateUpdate()
+        {
+            if (_sensors == null) return;
+
+            UpdateConeColor();
+            RebuildConeMesh();
+        }
+
+        private void UpdateConeColor()
+        {
+            if (_sensors.CanSeeTarget || _sensors.HasTargetMemory)
+            {
+                _material.color = CombatColor;
+            }
+            else if (_sensors.HasPendingPing)
+            {
+                _material.color = AlertColor;
+            }
+            else
+            {
+                _material.color = PatrolColor;
+            }
+        }
+
+        private void RebuildConeMesh()
+        {
+            float viewAngle = _sensors.ViewAngle;
+            float viewDist = _sensors.ViewDistance;
+            LayerMask mask = _sensors.OcclusionMask;
+
+            int vertexCount = rayCount + 2;
+            var vertices = new Vector3[vertexCount];
+            var triangles = new int[rayCount * 3];
+
+            vertices[0] = Vector3.zero;
+            float startAngle = -viewAngle * 0.5f;
+            float angleStep = viewAngle / rayCount;
+
+            Vector3 rayOrigin = new Vector3(transform.position.x, 1.0f, transform.position.z);
+
+            for (int i = 0; i <= rayCount; i++)
+            {
+                float localAngle = startAngle + angleStep * i;
+                Vector3 worldDir = Quaternion.Euler(0f, localAngle, 0f) * transform.forward;
+                float hitDist = viewDist;
+
+                if (Physics.Raycast(rayOrigin, worldDir, out RaycastHit hit, viewDist, mask, QueryTriggerInteraction.Ignore))
+                {
+                    if (hit.transform.GetComponent<IntruderController>() == null &&
+                        hit.transform.GetComponent<TacticalGoapAgent>() == null)
+                    {
+                        hitDist = hit.distance;
+                    }
+                }
+
+                Vector3 localDir = Quaternion.Euler(0f, localAngle, 0f) * Vector3.forward;
+                vertices[i + 1] = localDir * hitDist;
+
+                if (i < rayCount)
+                {
+                    int triIdx = i * 3;
+                    triangles[triIdx] = 0;
+                    triangles[triIdx + 1] = i + 1;
+                    triangles[triIdx + 2] = i + 2;
+                }
+            }
+
+            _mesh.Clear();
+            _mesh.vertices = vertices;
+            _mesh.triangles = triangles;
+            _mesh.RecalculateNormals();
+        }
+
+        private static void ConfigureTransparentMaterial(Material mat)
+        {
+            mat.SetFloat("_Surface", 1f); // Transparent in URP
+            mat.SetFloat("_Blend", 0f);
+            mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            mat.SetInt("_ZWrite", 0);
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.renderQueue = 3000;
+        }
+    }
+}
