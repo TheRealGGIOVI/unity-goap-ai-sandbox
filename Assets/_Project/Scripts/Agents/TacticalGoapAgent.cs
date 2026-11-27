@@ -1,7 +1,10 @@
+using System;
 using System.Collections.Generic;
 using GoapSandbox.Actions;
+using GoapSandbox.Audio;
 using GoapSandbox.Core;
 using GoapSandbox.GOAP;
+using GoapSandbox.VFX;
 using UnityEngine;
 
 namespace GoapSandbox.Agents
@@ -12,26 +15,34 @@ namespace GoapSandbox.Agents
     {
         [Header("Agent Stats")]
         [SerializeField] private string agentId = "SEC-UNIT-01";
+        [SerializeField] private AgentArchetype archetype = AgentArchetype.StandardGuard;
         [SerializeField] private float maxHealth = 100f;
         [SerializeField] private float maxShield = 100f;
         [SerializeField] private int maxAmmo = 6;
         [SerializeField] private float attackRange = 7f;
-        [SerializeField] private float damagePerShot = 18f;
+        [SerializeField] private float damagePerShot = 14f;
+        [SerializeField] private float fireInterval = 0.85f;
 
         [Header("Scene References")]
         [SerializeField] private Transform ammoStation;
         [SerializeField] private Transform shieldStation;
         [SerializeField] private Transform medStation;
-        [SerializeField] private Transform coverPoint;
+        [SerializeField] private List<Transform> coverBlocks = new List<Transform>();
         [SerializeField] private List<Transform> patrolWaypoints = new List<Transform>();
 
         public string AgentId => agentId;
+        public AgentArchetype Archetype => archetype;
         public float Health { get; private set; }
         public float MaxHealth => maxHealth;
         public float Shield { get; private set; }
         public float MaxShield => maxShield;
         public int Ammo { get; private set; }
         public int MaxAmmo => maxAmmo;
+
+        public bool IsNeutralized { get; private set; }
+        public bool IsEmpStunned => _empStunTimer > 0f;
+        public float EmpStunRemaining => Mathf.Max(0f, _empStunTimer);
+        public bool CanSeeIntruder => !IsNeutralized && !IsEmpStunned && _sensors != null && _sensors.CanSeeTarget;
 
         public WorldState CurrentBeliefs { get; private set; } = new WorldState();
         public PlanResult LastPlan { get; private set; }
@@ -47,31 +58,96 @@ namespace GoapSandbox.Agents
 
         private float _replanCooldown;
         private float _radioCooldown;
+        private float _empStunTimer;
+        private bool _tacticalCoverClaimed;
         private LineRenderer _laserBeam;
         private float _laserTimer;
         private static readonly List<TacticalGoapAgent> ActiveAgents = new List<TacticalGoapAgent>();
 
+        public event Action OnIntruderDetected;
+
         public void Configure(
             string id,
+            AgentArchetype unitArchetype,
             Transform target,
             Transform ammo,
             Transform shield,
             Transform med,
-            Transform cover,
+            List<Transform> covers,
             List<Transform> waypoints)
         {
             agentId = id;
+            archetype = unitArchetype;
             ammoStation = ammo;
             shieldStation = shield;
             medStation = med;
-            coverPoint = cover;
-            patrolWaypoints = waypoints;
+            coverBlocks = covers ?? new List<Transform>();
+            patrolWaypoints = waypoints ?? new List<Transform>();
 
+            if (_motor == null) _motor = GetComponent<AgentMotor>();
             if (_sensors == null) _sensors = GetComponent<AgentSensors>();
+
+            ApplyArchetypeStats();
             _sensors.SetTarget(target);
+            _sensors.OnIntruderDetected -= HandleSensorDetection;
+            _sensors.OnIntruderDetected += HandleSensorDetection;
 
             BuildGoalsAndActions();
             ForceReplan();
+        }
+
+        private void ApplyArchetypeStats()
+        {
+            float speed = 5.4f;
+            float baseOffset = 0f;
+            float visionDist = 12.5f;
+            float visionAngle = 100f;
+
+            switch (archetype)
+            {
+                case AgentArchetype.DroneScout:
+                    maxHealth = 65f;
+                    maxShield = 55f;
+                    maxAmmo = 0;
+                    attackRange = 8.5f;
+                    damagePerShot = 0f;
+                    speed = 7.4f;
+                    baseOffset = 1.0f;
+                    visionDist = 14.0f;
+                    visionAngle = 130f;
+                    break;
+
+                case AgentArchetype.HeavyEnforcer:
+                    maxHealth = 150f;
+                    maxShield = 140f;
+                    maxAmmo = 10;
+                    attackRange = 8.5f;
+                    damagePerShot = 16f;
+                    fireInterval = 1.05f;
+                    speed = 4.1f;
+                    visionDist = 13.0f;
+                    visionAngle = 95f;
+                    break;
+
+                default:
+                    maxHealth = 100f;
+                    maxShield = 90f;
+                    maxAmmo = 6;
+                    attackRange = 7.0f;
+                    damagePerShot = 14f;
+                    fireInterval = 0.88f;
+                    speed = 5.4f;
+                    visionDist = 12.5f;
+                    visionAngle = 100f;
+                    break;
+            }
+
+            Health = maxHealth;
+            Shield = maxShield;
+            Ammo = maxAmmo;
+
+            _sensors.ConfigureVision(visionDist, visionAngle, 0.35f);
+            _motor.Configure(speed, baseOffset, transform.position);
         }
 
         private void Awake()
@@ -102,16 +178,9 @@ namespace GoapSandbox.Agents
 
         private void Update()
         {
-            float dt = Time.deltaTime;
-            _sensors.TickSensors(dt);
-            RefreshBeliefs();
+            if (IsNeutralized) return;
 
-            if (_radioCooldown > 0f) _radioCooldown -= dt;
-            if (_sensors.CanSeeTarget && _radioCooldown <= 0f)
-            {
-                BroadcastSquadAlert(_sensors.TargetTransform.position);
-                _radioCooldown = 2.5f;
-            }
+            float dt = Time.deltaTime;
 
             if (_laserTimer > 0f)
             {
@@ -120,6 +189,33 @@ namespace GoapSandbox.Agents
                 {
                     _laserBeam.enabled = false;
                 }
+            }
+
+            if (_empStunTimer > 0f)
+            {
+                _empStunTimer -= dt;
+                if (_empStunTimer <= 0f)
+                {
+                    _motor.SetStunned(false);
+                    ForceReplan();
+                }
+                return;
+            }
+
+            _sensors.TickSensors(dt, false);
+
+            if (_sensors.CheckForFallenAllies(ActiveAgents, out Vector3 fallenPos))
+            {
+                BroadcastSquadAlert(fallenPos);
+            }
+
+            RefreshBeliefs();
+
+            if (_radioCooldown > 0f) _radioCooldown -= dt;
+            if (_sensors.CanSeeTarget && _radioCooldown <= 0f && archetype != AgentArchetype.DroneScout)
+            {
+                BroadcastSquadAlert(_sensors.TargetTransform.position);
+                _radioCooldown = 2.8f;
             }
 
             _replanCooldown -= dt;
@@ -133,6 +229,8 @@ namespace GoapSandbox.Agents
 
         public void ApplyDamage(float amount)
         {
+            if (IsNeutralized) return;
+
             if (Shield > 0f)
             {
                 float absorbed = Mathf.Min(Shield, amount);
@@ -144,6 +242,58 @@ namespace GoapSandbox.Agents
             {
                 Health = Mathf.Max(0f, Health - amount);
             }
+
+            CyberpunkVFXManager.Instance?.SpawnSparks(transform.position + Vector3.up * 0.9f, new Color(0.2f, 0.85f, 1f), 10);
+
+            if (Health <= 0f)
+            {
+                NeutralizeByTakedown();
+            }
+        }
+
+        public void ApplyEmpStun(float duration)
+        {
+            if (IsNeutralized) return;
+
+            _empStunTimer = Mathf.Max(_empStunTimer, duration);
+            if (CurrentAction != null)
+            {
+                CurrentAction.Strategy?.Stop();
+                CurrentAction = null;
+            }
+            _planQueue.Clear();
+            _motor.SetStunned(true);
+            CyberpunkVFXManager.Instance?.SpawnSparks(transform.position + Vector3.up * 1.0f, new Color(0.1f, 0.9f, 1f), 14);
+        }
+
+        public void NeutralizeByTakedown()
+        {
+            if (IsNeutralized) return;
+
+            IsNeutralized = true;
+            _empStunTimer = 0f;
+
+            if (CurrentAction != null)
+            {
+                CurrentAction.Strategy?.Stop();
+                CurrentAction = null;
+            }
+            _planQueue.Clear();
+            _motor.DisableNavigation();
+
+            if (_laserBeam != null) _laserBeam.enabled = false;
+
+            // Tilt body flat on floor & dim emissive color so fallen unit is unmistakable
+            transform.rotation = Quaternion.Euler(90f, transform.eulerAngles.y, 0f);
+            transform.position = new Vector3(transform.position.x, 0.35f, transform.position.z);
+
+            Renderer r = GetComponent<Renderer>();
+            if (r != null && r.material != null)
+            {
+                Color dim = new Color(0.2f, 0.22f, 0.26f);
+                r.material.color = dim;
+                r.material.SetColor("_EmissionColor", dim * 0.2f);
+            }
         }
 
         public void DrainAmmo()
@@ -154,8 +304,10 @@ namespace GoapSandbox.Agents
 
         public void FireAtTarget(Transform target)
         {
-            if (Ammo <= 0 || target == null) return;
+            if (Ammo <= 0 || target == null || IsNeutralized || IsEmpStunned) return;
             Ammo--;
+
+            CyberpunkAudioSynth.Instance?.PlayLaser();
 
             if (_laserBeam != null)
             {
@@ -165,15 +317,27 @@ namespace GoapSandbox.Agents
                 _laserTimer = 0.22f;
             }
 
-            var intruder = target.GetComponent<IntruderController>();
+            IntruderController intruder = target.GetComponent<IntruderController>();
             if (intruder != null)
             {
                 intruder.TakeDamage(damagePerShot);
             }
         }
 
+        public void BroadcastGlobalAlarm(Vector3 intruderPosition)
+        {
+            for (int i = 0; i < ActiveAgents.Count; i++)
+            {
+                TacticalGoapAgent ally = ActiveAgents[i];
+                if (ally == null || ally == this || ally.IsNeutralized) continue;
+                ally._sensors.ReceiveSquadAlert(intruderPosition);
+            }
+        }
+
         public void ForceReplan()
         {
+            if (IsNeutralized) return;
+
             if (CurrentAction != null)
             {
                 CurrentAction.Strategy?.Stop();
@@ -193,6 +357,12 @@ namespace GoapSandbox.Agents
             }
 
             _replanCooldown = 0.4f;
+        }
+
+        private void HandleSensorDetection()
+        {
+            CyberpunkAudioSynth.Instance?.PlayAlert();
+            OnIntruderDetected?.Invoke();
         }
 
         private void TickCurrentAction(float dt)
@@ -247,6 +417,11 @@ namespace GoapSandbox.Agents
             bool hasTarget = _sensors.HasTargetMemory;
             bool inRange = _sensors.CanSeeTarget && _sensors.DistanceToTarget() <= attackRange;
 
+            if (Health >= maxHealth * 0.45f && Shield >= maxShield * 0.35f)
+            {
+                _tacticalCoverClaimed = false;
+            }
+
             CurrentBeliefs
                 .Set(BeliefKeys.HasTarget, hasTarget)
                 .Set(BeliefKeys.TargetInRange, inRange)
@@ -254,9 +429,10 @@ namespace GoapSandbox.Agents
                 .Set(BeliefKeys.HasAmmo, Ammo > 0)
                 .Set(BeliefKeys.LowHealth, Health < maxHealth * 0.45f)
                 .Set(BeliefKeys.LowShield, Shield < maxShield * 0.35f)
-                .Set(BeliefKeys.InCover, coverPoint != null && Vector3.Distance(transform.position, coverPoint.position) < 1.5f)
+                .Set(BeliefKeys.InCover, _tacticalCoverClaimed)
                 .Set(BeliefKeys.HasPendingPing, _sensors.HasPendingPing)
-                .Set(BeliefKeys.AreaSecured, false);
+                .Set(BeliefKeys.AreaSecured, false)
+                .Set(BeliefKeys.AlarmBroadcasted, false);
         }
 
         private void BuildGoalsAndActions()
@@ -264,7 +440,14 @@ namespace GoapSandbox.Agents
             _goals.Clear();
             _actions.Clear();
 
-            // Goals with dynamic priorities
+            if (archetype == AgentArchetype.DroneScout)
+            {
+                BuildDroneGoalsAndActions();
+                return;
+            }
+
+            bool requireCoverToRecover = archetype == AgentArchetype.HeavyEnforcer;
+
             _goals.Add(new GoapGoal(
                 "Survive",
                 new WorldState().Set(BeliefKeys.LowHealth, false).Set(BeliefKeys.LowShield, false),
@@ -285,7 +468,92 @@ namespace GoapSandbox.Agents
                 new WorldState().Set(BeliefKeys.AreaSecured, true),
                 staticPriority: 10f));
 
-            // Modular Actions
+            _actions.Add(new GoapAction(
+                "Patrol",
+                new WorldState(),
+                new WorldState().Set(BeliefKeys.AreaSecured, true),
+                baseCost: 2f,
+                strategy: new PatrolStrategy(_motor, patrolWaypoints)));
+
+            _actions.Add(new GoapAction(
+                "InvestigateAcousticPing",
+                new WorldState().Set(BeliefKeys.HasPendingPing, true),
+                new WorldState().Set(BeliefKeys.HasPendingPing, false),
+                baseCost: 1f,
+                strategy: new InvestigatePingStrategy(_motor, _sensors)));
+
+            if (requireCoverToRecover)
+            {
+                _actions.Add(new GoapAction(
+                    "TakeCover",
+                    new WorldState(),
+                    new WorldState().Set(BeliefKeys.InCover, true),
+                    baseCost: 1.2f,
+                    strategy: new TakeCoverStrategy(_motor, _sensors, coverBlocks, () => _tacticalCoverClaimed = true)));
+            }
+
+            _actions.Add(new GoapAction(
+                "ChaseTarget",
+                new WorldState().Set(BeliefKeys.HasTarget, true),
+                new WorldState().Set(BeliefKeys.TargetInRange, true),
+                baseCost: 2f,
+                strategy: new ChaseTargetStrategy(_motor, _sensors, attackRange)));
+
+            _actions.Add(new GoapAction(
+                "AttackTarget",
+                new WorldState().Set(BeliefKeys.TargetInRange, true).Set(BeliefKeys.HasAmmo, true),
+                new WorldState().Set(BeliefKeys.TargetEliminated, true),
+                baseCost: 1f,
+                strategy: new AttackTargetStrategy(this, _motor, _sensors, attackRange, fireInterval)));
+
+            _actions.Add(new GoapAction(
+                "ResupplyAmmo",
+                new WorldState(),
+                new WorldState().Set(BeliefKeys.HasAmmo, true),
+                costEvaluator: () => DistanceCost(ammoStation, 1.5f),
+                strategy: new MoveAndInteractStationStrategy(_motor, ammoStation, 1.2f, () => Ammo = maxAmmo)));
+
+            WorldState recoverPre = requireCoverToRecover
+                ? new WorldState().Set(BeliefKeys.InCover, true)
+                : new WorldState();
+
+            _actions.Add(new GoapAction(
+                "RechargeShield",
+                recoverPre,
+                new WorldState().Set(BeliefKeys.LowShield, false),
+                costEvaluator: () => DistanceCost(shieldStation, 1.5f),
+                strategy: new MoveAndInteractStationStrategy(_motor, shieldStation, 1.5f, () => Shield = maxShield)));
+
+            _actions.Add(new GoapAction(
+                "UseMedInjector",
+                recoverPre,
+                new WorldState().Set(BeliefKeys.LowHealth, false),
+                costEvaluator: () => DistanceCost(medStation, 1.5f),
+                strategy: new MoveAndInteractStationStrategy(_motor, medStation, 1.5f, () => Health = maxHealth)));
+        }
+
+        private void BuildDroneGoalsAndActions()
+        {
+            _goals.Add(new GoapGoal(
+                "Survive",
+                new WorldState().Set(BeliefKeys.LowShield, false),
+                priorityEvaluator: () => Shield < maxShield * 0.35f ? 100f : 0f));
+
+            _goals.Add(new GoapGoal(
+                "BroadcastIntruderAlert",
+                new WorldState().Set(BeliefKeys.AlarmBroadcasted, true),
+                priorityEvaluator: () => _sensors.HasTargetMemory ? 85f : 0f));
+
+            _goals.Add(new GoapGoal(
+                "InvestigatePing",
+                new WorldState().Set(BeliefKeys.HasPendingPing, false),
+                priorityEvaluator: () => _sensors.HasPendingPing ? 45f : 0f));
+
+            _goals.Add(new GoapGoal(
+                "PatrolSector",
+                new WorldState().Set(BeliefKeys.AreaSecured, true),
+                staticPriority: 10f));
+
             _actions.Add(new GoapAction(
                 "Patrol",
                 new WorldState(),
@@ -301,52 +569,38 @@ namespace GoapSandbox.Agents
                 strategy: new InvestigatePingStrategy(_motor, _sensors)));
 
             _actions.Add(new GoapAction(
-                "ChaseTarget",
+                "BroadcastGlobalAlarm",
                 new WorldState().Set(BeliefKeys.HasTarget, true),
-                new WorldState().Set(BeliefKeys.TargetInRange, true),
-                baseCost: 2f,
-                strategy: new ChaseTargetStrategy(_motor, _sensors, attackRange)));
-
-            _actions.Add(new GoapAction(
-                "AttackTarget",
-                new WorldState().Set(BeliefKeys.TargetInRange, true).Set(BeliefKeys.HasAmmo, true),
-                new WorldState().Set(BeliefKeys.TargetEliminated, true),
+                new WorldState().Set(BeliefKeys.AlarmBroadcasted, true),
                 baseCost: 1f,
-                strategy: new AttackTargetStrategy(this, _motor, _sensors, attackRange)));
-
-            _actions.Add(new GoapAction(
-                "ResupplyAmmo",
-                new WorldState(),
-                new WorldState().Set(BeliefKeys.HasAmmo, true),
-                costEvaluator: () => DistanceCost(ammoStation, 1.5f),
-                strategy: new MoveAndInteractStationStrategy(_motor, ammoStation, 1.2f, () => Ammo = maxAmmo)));
+                strategy: new BroadcastGlobalAlarmStrategy(this, _motor, _sensors)));
 
             _actions.Add(new GoapAction(
                 "RechargeShield",
                 new WorldState(),
                 new WorldState().Set(BeliefKeys.LowShield, false),
                 costEvaluator: () => DistanceCost(shieldStation, 1.5f),
-                strategy: new MoveAndInteractStationStrategy(_motor, shieldStation, 1.5f, () => Shield = maxShield)));
-
-            _actions.Add(new GoapAction(
-                "UseMedInjector",
-                new WorldState(),
-                new WorldState().Set(BeliefKeys.LowHealth, false),
-                costEvaluator: () => DistanceCost(medStation, 1.5f),
-                strategy: new MoveAndInteractStationStrategy(_motor, medStation, 1.5f, () => Health = maxHealth)));
+                strategy: new MoveAndInteractStationStrategy(_motor, shieldStation, 1.4f, () => Shield = maxShield)));
         }
 
         private void BroadcastSquadAlert(Vector3 intruderPosition)
         {
             const float radioRange = 16f;
+            bool alertedAny = false;
             for (int i = 0; i < ActiveAgents.Count; i++)
             {
                 TacticalGoapAgent ally = ActiveAgents[i];
-                if (ally == null || ally == this) continue;
+                if (ally == null || ally == this || ally.IsNeutralized) continue;
                 if (Vector3.Distance(transform.position, ally.transform.position) <= radioRange)
                 {
                     ally._sensors.ReceiveSquadAlert(intruderPosition);
+                    alertedAny = true;
                 }
+            }
+
+            if (alertedAny)
+            {
+                CyberpunkVFXManager.Instance?.SpawnShockwave(transform.position, new Color(1f, 0.55f, 0.1f), radioRange, 0.65f);
             }
         }
 

@@ -1,0 +1,22 @@
+{
+  "name": "GoapSandbox.Tests.EditMode",
+  "rootNamespace": "GoapSandbox.Tests",
+  "references": [
+    "GoapSandbox.GOAP"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

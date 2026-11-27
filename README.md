@@ -1,65 +1,115 @@
 # Unity GOAP AI Sandbox
 
-> **Goal-Oriented Action Planning (GOAP) from scratch in Unity (C#)** — a real-time tactical AI simulation built with a Cyberpunk / Sci-Fi security theme, featuring custom A* action planning, dynamic world-state sensors, and live visual debugging.
+> **Goal-Oriented Action Planning (GOAP) from scratch in Unity 6 (C#)** — a 3-sector Cyberpunk stealth-tactical infiltration game & AI engineering sandbox featuring a custom A\* planner, runtime-baked NavMesh pathfinding, 3 distinct AI archetypes, Netrunner abilities, procedural SFX/URP Post-Processing, NUnit test coverage, and empirical planning benchmarks.
 
-[![Engine](https://img.shields.io/badge/Unity-6%20(URP)-000000?style=flat&logo=unity)](https://unity.com/)
-[![Language](https://img.shields.io/badge/Language-C%23-239120?style=flat&logo=csharp)](https://learn.microsoft.com/en-us/dotnet/csharp/)
+[![Engine](https://img.shields.io/badge/Unity-6.6%20(URP)-000000?style=flat&logo=unity)](https://unity.com/)
+[![Language](https://img.shields.io/badge/Language-C%23%209.0-239120?style=flat&logo=csharp)](https://learn.microsoft.com/en-us/dotnet/csharp/)
 [![AI Architecture](https://img.shields.io/badge/AI-GOAP%20%2B%20A*-blue?style=flat)](#architecture)
-[![Status](https://img.shields.io/badge/Status-In%20Development-yellow?style=flat)](#roadmap)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-10%2F10%20Passing-brightgreen?style=flat)](#unit-tests--empirical-benchmarks)
 
 ---
 
-## Overview
+## Key Features
 
-This project is an engineering-focused sandbox exploring **Goal-Oriented Action Planning (GOAP)** in a 3D real-time environment. Rather than relying on rigid Finite State Machines (FSMs) or third-party AI packages, every agent dynamically synthesizes action sequences at runtime based on its current **beliefs**, **world state**, and **goal priorities**.
+### AI & Game Technology
+- **Pure C# GOAP Core (`GoapSandbox.GOAP`):** Zero `MonoBehaviour` coupling in `WorldState`, `GoapAction`, `GoapGoal`, and the Forward A\* `GoapPlanner`, enabling standalone unit testing and microsecond-level profiling.
+- **Runtime NavMesh Baking (`RuntimeNavMeshBaker`):** Dynamically collects procedural arena colliders and marks obstacles as non-walkable via `UnityEngine.AI.NavMeshBuilder`, so agents navigate around cover blocks and stations via `NavMeshAgent`.
+- **Three Distinct AI Archetypes:**
+  - **Standard Guard (`SEC-UNIT`):** Patrols sectors, investigates acoustic pings, chases & engages with ranged laser fire, and dynamically chains `ResupplyAmmo`, `RechargeShield`, or `UseMedInjector`.
+  - **Cyber-Drone Scout (`SCOUT-DRONE`):** Fast-hovering aerial unit with a wide `130°` vision cone; does not fire, instead prioritizes `BroadcastIntruderAlert` (`BroadcastGlobalAlarm`) to alert all active units across the sector.
+  - **Heavy Enforcer (`HEAVY-ENF`):** High-armor suppressive unit whose survival GOAP rules require claiming occluded cover (`TakeCover`) before recharging shield or healing.
+- **Tactical Perception & Squad Coordination:**
+  - Raycast-occluded 3D ground vision cones (`VisionConeVisualizer`) with sighting grace period (`0.35s`) and color-coded alert states (Cyan = Patrol, Amber = Investigating/Sighting, Red = Combat).
+  - Squad radio alerts with visual shockwaves + fallen-ally discovery (`CheckForFallenAllies`).
 
-### Why GOAP?
-In complex tactical scenarios (such as Cyberpunk/Sci-Fi security facilities), hardcoding transitions between *Patrol*, *Investigate*, *Take Cover*, *Recharge*, *Heal*, and *Flank* quickly leads to unmaintainable state explosions. GOAP decouples **what an agent wants** (*Goals*) from **how it achieves it** (*Actions*), allowing emergent behavior when the environment changes mid-plan.
+### Cyberpunk Gameplay & Polish
+- **3 Progressive Sectors:** Hack all Orange Data Terminals (`E` for speed boost) to unlock the Green Extraction Zone, with escalating enemy compositions and choke points.
+- **Netrunner Toolkit:**
+  - **Dash (`Left Shift`):** Burst evasion with cooldown.
+  - **EMP Blast (`Q`):** Disables nearby guards, drones, and turrets for `4.5s`.
+  - **Optical Cloak (`C`):** Temporary holographic invisibility draining Netrunner energy.
+  - **Stealth Takedown (`F`):** Silent neutralization from behind or on EMP-stunned units.
+  - **Hackable Security Turrets (`Hold E`):** Flip hostile turrets to allied green units that fire on corporate security.
+  - **Acoustic Decoy Ping (`Left Click`):** Lure patrolling units away from objectives.
+- **uGUI Cyberpunk HUD & Live Inspector (`[TAB]`):** Real-time goal, action, plan queue, A\* metrics (`Nodes`, `ms`), stress-test triggers (`-45 DMG`, `0 AMMO`, `REPLAN`), in-game benchmark modal, and `S / A / B / C` stealth ranking.
+- **Procedural Audio & URP Post-Processing:** Synthesized WebGL-friendly SFX (`CyberpunkAudioSynth`) and runtime ACES Tonemapping + Bloom + Vignette + Chromatic Aberration pulses (`CyberpunkVFXManager`).
 
 ---
 
-## Planned Architecture
+## Controls
+
+| Input | Action |
+|---|---|
+| `W A S D` / Arrows | Move Cyber-Intruder |
+| `Left Shift` | Cyber-Dash |
+| `Q` | EMP Blast (35 Energy, stuns units & turrets) |
+| `C` | Toggle Optical Cloak (drains Energy, hides from vision) |
+| `F` | Stealth Takedown (behind unaware unit or on EMP'd unit) |
+| `Hold E` | Fast-hack Data Terminal / Hack Security Turret |
+| `Left Click` (arena) | Emit Acoustic Decoy Ping |
+| `Tab` | Toggle Live GOAP A\* Inspector |
+
+---
+
+## Architecture
 
 ```text
 Assets/
 └── _Project/
     ├── Scripts/
-    │   ├── Core/               # WorldState, Belief keys, Agent blackboards
-    │   ├── GOAP/               # Planner (A*), Goal, Action, PlanNode, Cost heuristics
-    │   ├── Agents/             # TacticalAgent, Sensors (Vision / Acoustic), Motor (NavMesh)
-    │   ├── Actions/            # Modular actions (Patrol, Investigate, TakeCover, Attack, Recharge...)
-    │   └── Debug/              # Runtime World-Space HUD, Plan Inspector, Gizmos
-    ├── Scenes/                 # Tactical Sandbox Arena
-    └── Materials/              # URP Neon / Sci-Fi prototyping materials
+    │   ├── GOAP/                 # Pure C# assembly (GoapSandbox.GOAP.asmdef)
+    │   │   ├── WorldState.cs
+    │   │   ├── GoapAction.cs
+    │   │   ├── GoapGoal.cs
+    │   │   ├── GoapPlanner.cs
+    │   │   └── GoapBenchmarkRunner.cs
+    │   ├── Core/                 # Arena bootstrapper, runtime NavMesh baker, belief keys
+    │   ├── Agents/               # TacticalGoapAgent, AgentMotor, AgentSensors, IntruderController, Archetypes
+    │   ├── Actions/              # Modular IActionStrategy implementations (Patrol, Chase, Attack, TakeCover, Alarm...)
+    │   ├── Gameplay/             # HackTerminal, ExtractionZone, SecurityTurret, LevelManager (Scoring/Rank)
+    │   ├── Audio/                # Procedural SFX synthesizer (CyberpunkAudioSynth)
+    │   ├── VFX/                  # URP Post-Processing Volume & shockwaves/sparks (CyberpunkVFXManager)
+    │   ├── UI/                   # uGUI Cyberpunk HUD & live GOAP inspector (CyberpunkHUDController)
+    │   ├── Debug/                # Raycast-clipped 3D ground vision cone visualizer
+    │   └── Editor/               # WebGL release settings & build pipeline (WebGLBuildPipeline)
+    └── Tests/
+        └── EditMode/             # NUnit EditMode test suite (GoapPlannerTests.cs)
 ```
 
-### Core Components
-- **Custom GOAP Planner (A\*):** Searches backward/forward over available `GoapAction` preconditions and effects to find the minimum-cost valid plan.
-- **Dynamic Cost & Utility Hooks:** Action costs scale with context (e.g., distance, remaining energy/ammo, threat level, cover availability).
-- **Sensor & Belief System:** Agents update local beliefs from vision cones, acoustic pings, and squad alerts without coupling sensors directly to actions.
-- **Real-Time AI Debugger:** In-game overlay displaying each agent's active goal, current plan queue, world-state beliefs, and replanning triggers.
-- **Empirical Profiling:** Benchmarks comparing planning time, replan frequency, and scalability across multiple concurrent agents.
+---
+
+## Unit Tests & Empirical Benchmarks
+
+### NUnit EditMode Test Suite
+Located in [`GoapPlannerTests.cs`](Assets/_Project/Tests/EditMode/GoapPlannerTests.cs) (`10 / 10` passing):
+- Order-independent `WorldState` equality & hashing, non-mutating effect application
+- Multi-step A\* chaining (`ResupplyAmmo -> ChaseTarget -> AttackTarget`)
+- Lowest-cost route selection & unreachable goal handling
+- Dynamic goal preemption (`Survive` overriding `EliminateThreat`)
+- Procedural precondition filtering
+- Archetype-specific plans (`DroneScout` global alarm, `HeavyEnforcer` `TakeCover -> RechargeShield`)
+
+Run inside Unity via **Window → General → Test Runner → EditMode → Run All**.
+
+### Empirical A\* Planner Benchmarks
+Measured across mixed Guard, DroneScout, and HeavyEnforcer belief snapshots (`50` planning ticks per agent, Intel Core i5-1334U, .NET 8):
+
+| Agents | Total Plans | Avg (ms) | P95 (ms) | Max (ms) | Avg Nodes | Throughput (plans/s) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 5 | 250 | 0.0981 | 0.2854 | 3.1502 | 3.8 | 7088 |
+| 10 | 500 | 0.0757 | 0.2774 | 2.3913 | 4.3 | 9543 |
+| 25 | 1250 | 0.0706 | 0.2212 | 3.0439 | 4.3 | 9975 |
+| 50 | 2500 | 0.0737 | 0.2885 | 3.1425 | 4.2 | 9540 |
+
+You can also click **`RUN A* BENCHMARK`** directly inside the game's GOAP Inspector panel to measure performance live on your hardware.
 
 ---
 
-## Tech Stack
+## WebGL Export (itch.io)
 
-- **Engine:** Unity 6 (Universal Render Pipeline - URP)
-- **Language:** C# (.NET)
-- **Navigation:** Unity AI Navigation (`NavMeshAgent`)
-- **Version Control:** Git + GitHub
-
----
-
-## Roadmap
-
-- [x] Repository & project setup
-- [ ] Core `WorldState` & `GoapAction` / `GoapGoal` abstractions
-- [ ] A* GOAP Planner + unit tests
-- [ ] Tactical Sci-Fi Arena (NavMesh, cover nodes, energy/med stations, patrol waypoints)
-- [ ] Agent sensors (vision cone, sound/ping detection) & modular actions
-- [ ] Runtime Debug HUD (live plan & belief visualizer)
-- [ ] Performance benchmarks & playable build (Windows / WebGL)
+1. Open `Assets/Scenes/CyberpunkSandbox.unity` in Unity 6.6.
+2. From the top menu run **Tools → GOAP Sandbox → Build WebGL (Builds/WebGL)** (automatically configures Gzip compression, Decompression Fallback, and engine/managed code stripping).
+3. Zip the contents of `Builds/WebGL/` and upload to itch.io with **Embed in page** enabled.
 
 ---
 

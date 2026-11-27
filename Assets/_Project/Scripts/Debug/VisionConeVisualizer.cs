@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using GoapSandbox.Agents;
 using UnityEngine;
 
@@ -6,7 +5,7 @@ namespace GoapSandbox.DebugTools
 {
     /// <summary>
     /// Renders a real-time raycast-clipped 3D vision cone on the ground for a TacticalGoapAgent,
-    /// color-coded by AI alert state (Cyan = Patrol, Amber = Investigate, Red = Combat).
+    /// color-coded by AI alert state (Cyan = Patrol, Amber = Investigate/Sighting, Red = Combat).
     /// </summary>
     [RequireComponent(typeof(AgentSensors))]
     public sealed class VisionConeVisualizer : MonoBehaviour
@@ -15,18 +14,21 @@ namespace GoapSandbox.DebugTools
         [SerializeField] private float heightOffset = 0.08f;
 
         private AgentSensors _sensors;
+        private TacticalGoapAgent _agent;
         private MeshFilter _meshFilter;
         private MeshRenderer _meshRenderer;
         private Mesh _mesh;
         private Material _material;
 
         private static readonly Color PatrolColor = new Color(0.05f, 0.85f, 1f, 0.22f);
-        private static readonly Color AlertColor = new Color(1f, 0.78f, 0.1f, 0.30f);
+        private static readonly Color DronePatrolColor = new Color(1f, 0.72f, 0.15f, 0.22f);
+        private static readonly Color AlertColor = new Color(1f, 0.78f, 0.1f, 0.32f);
         private static readonly Color CombatColor = new Color(1f, 0.15f, 0.32f, 0.38f);
 
         private void Awake()
         {
             _sensors = GetComponent<AgentSensors>();
+            _agent = GetComponent<TacticalGoapAgent>();
 
             var coneObj = new GameObject("VisionConeMesh");
             coneObj.transform.SetParent(transform, false);
@@ -52,6 +54,18 @@ namespace GoapSandbox.DebugTools
         {
             if (_sensors == null) return;
 
+            if (_agent != null && (_agent.IsNeutralized || _agent.IsEmpStunned))
+            {
+                if (_meshRenderer.enabled) _meshRenderer.enabled = false;
+                return;
+            }
+
+            if (!_meshRenderer.enabled) _meshRenderer.enabled = true;
+
+            // Keep cone projected near ground even for hovering DroneScout
+            float coneLocalY = -transform.position.y + heightOffset;
+            _meshFilter.transform.localPosition = new Vector3(0f, coneLocalY, 0f);
+
             UpdateConeColor();
             RebuildConeMesh();
         }
@@ -62,13 +76,14 @@ namespace GoapSandbox.DebugTools
             {
                 _material.color = CombatColor;
             }
-            else if (_sensors.HasPendingPing)
+            else if (_sensors.SightExposureNormalized > 0.05f || _sensors.HasPendingPing)
             {
                 _material.color = AlertColor;
             }
             else
             {
-                _material.color = PatrolColor;
+                bool isDrone = _agent != null && _agent.Archetype == AgentArchetype.DroneScout;
+                _material.color = isDrone ? DronePatrolColor : PatrolColor;
             }
         }
 
@@ -123,7 +138,7 @@ namespace GoapSandbox.DebugTools
 
         private static void ConfigureTransparentMaterial(Material mat)
         {
-            mat.SetFloat("_Surface", 1f); // Transparent in URP
+            mat.SetFloat("_Surface", 1f);
             mat.SetFloat("_Blend", 0f);
             mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
             mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);

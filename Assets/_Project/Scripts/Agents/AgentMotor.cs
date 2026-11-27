@@ -4,8 +4,8 @@ using UnityEngine.AI;
 namespace GoapSandbox.Agents
 {
     /// <summary>
-    /// Handles agent locomotion and rotation. Uses NavMeshAgent when available on a baked NavMesh,
-    /// with a smooth obstacle-aware steering fallback for procedural sandboxes.
+    /// Handles agent locomotion and rotation using Unity NavMeshAgent with runtime NavMesh,
+    /// plus a smooth SphereCast steering fallback when no NavMesh is present.
     /// </summary>
     public sealed class AgentMotor : MonoBehaviour
     {
@@ -18,32 +18,89 @@ namespace GoapSandbox.Agents
         private NavMeshAgent _navAgent;
         private Vector3 _targetPosition;
         private bool _hasDestination;
+        private bool _isStunned;
 
-        public bool HasArrived =>
-            !_hasDestination ||
-            Vector3.Distance(Flatten(transform.position), Flatten(_targetPosition)) <= stoppingDistance;
+        public bool HasArrived
+        {
+            get
+            {
+                if (!_hasDestination) return true;
+                if (CanUseNavMesh())
+                {
+                    if (_navAgent.pathPending) return false;
+                    return _navAgent.remainingDistance <= _navAgent.stoppingDistance + 0.22f;
+                }
+                return Vector3.Distance(Flatten(transform.position), Flatten(_targetPosition)) <= stoppingDistance;
+            }
+        }
 
         public Vector3 CurrentDestination => _targetPosition;
 
         private void Awake()
         {
-            _navAgent = GetComponent<NavMeshAgent>();
+            EnsureNavAgent();
+        }
+
+        public void Configure(float speed, float baseOffset = 0f, Vector3? warpPosition = null)
+        {
+            moveSpeed = speed;
+            EnsureNavAgent();
+
+            _navAgent.speed = moveSpeed;
+            _navAgent.angularSpeed = 420f;
+            _navAgent.acceleration = 18f;
+            _navAgent.stoppingDistance = stoppingDistance;
+            _navAgent.radius = 0.45f;
+            _navAgent.height = 2.0f;
+            _navAgent.baseOffset = baseOffset;
+            _navAgent.autoBraking = true;
+            _navAgent.obstacleAvoidanceType = ObstacleAvoidanceType.HighQualityObstacleAvoidance;
+
+            if (warpPosition.HasValue && NavMesh.SamplePosition(warpPosition.Value, out NavMeshHit hit, 4f, NavMesh.AllAreas))
+            {
+                _navAgent.Warp(hit.position);
+            }
+        }
+
+        public void SetStunned(bool stunned)
+        {
+            _isStunned = stunned;
+            if (stunned)
+            {
+                Stop();
+            }
+        }
+
+        public void DisableNavigation()
+        {
+            _hasDestination = false;
             if (_navAgent != null)
             {
-                _navAgent.speed = moveSpeed;
-                _navAgent.stoppingDistance = stoppingDistance;
+                if (_navAgent.enabled && _navAgent.isOnNavMesh)
+                {
+                    _navAgent.isStopped = true;
+                    _navAgent.ResetPath();
+                }
+                _navAgent.enabled = false;
             }
         }
 
         public void SetDestination(Vector3 worldPosition)
         {
+            if (_isStunned) return;
+
             _targetPosition = worldPosition;
             _hasDestination = true;
 
             if (CanUseNavMesh())
             {
+                Vector3 dest = worldPosition;
+                if (NavMesh.SamplePosition(worldPosition, out NavMeshHit hit, 3.0f, NavMesh.AllAreas))
+                {
+                    dest = hit.position;
+                }
                 _navAgent.isStopped = false;
-                _navAgent.SetDestination(worldPosition);
+                _navAgent.SetDestination(dest);
             }
         }
 
@@ -66,9 +123,21 @@ namespace GoapSandbox.Agents
             transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, rotationSpeed * deltaTime);
         }
 
+        private void EnsureNavAgent()
+        {
+            if (_navAgent == null)
+            {
+                _navAgent = GetComponent<NavMeshAgent>();
+                if (_navAgent == null)
+                {
+                    _navAgent = gameObject.AddComponent<NavMeshAgent>();
+                }
+            }
+        }
+
         private void Update()
         {
-            if (!_hasDestination || CanUseNavMesh()) return;
+            if (_isStunned || !_hasDestination || CanUseNavMesh()) return;
 
             Vector3 toTarget = Flatten(_targetPosition - transform.position);
             float dist = toTarget.magnitude;
@@ -111,7 +180,6 @@ namespace GoapSandbox.Agents
                 return desiredDir;
             }
 
-            // Ignore dynamic agents/player if tagged or without static wall collider; slide along wall normal.
             if (hit.collider.GetComponent<TacticalGoapAgent>() != null || hit.collider.GetComponent<IntruderController>() != null)
             {
                 return desiredDir;

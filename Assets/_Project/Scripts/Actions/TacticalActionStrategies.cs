@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using GoapSandbox.Agents;
+using GoapSandbox.Audio;
 using GoapSandbox.GOAP;
+using GoapSandbox.VFX;
 using UnityEngine;
 
 namespace GoapSandbox.Actions
@@ -124,7 +126,6 @@ namespace GoapSandbox.Actions
                 return;
             }
 
-            // If target hid behind cover, arrive at last known position and sweep left/right before giving up.
             if (!_sensors.CanSeeTarget && _motor.HasArrived)
             {
                 _searchSweepTimer -= deltaTime;
@@ -158,11 +159,10 @@ namespace GoapSandbox.Actions
         private readonly float _fireInterval;
         private float _cooldown;
 
-        // Range/vision are modeled via WorldState preconditions (TargetInRange) so A* can chain ChaseTarget -> AttackTarget.
         public bool CanPerform => _agent.Ammo > 0;
         public bool IsComplete { get; private set; }
 
-        public AttackTargetStrategy(TacticalGoapAgent agent, AgentMotor motor, AgentSensors sensors, float attackRange, float fireInterval = 0.65f)
+        public AttackTargetStrategy(TacticalGoapAgent agent, AgentMotor motor, AgentSensors sensors, float attackRange, float fireInterval = 0.85f)
         {
             _agent = agent;
             _motor = motor;
@@ -174,7 +174,7 @@ namespace GoapSandbox.Actions
         public void Start()
         {
             IsComplete = false;
-            _cooldown = 0.15f;
+            _cooldown = 0.2f;
             _motor.Stop();
         }
 
@@ -198,6 +198,183 @@ namespace GoapSandbox.Actions
         }
 
         public void Stop() { }
+    }
+
+    /// <summary>
+    /// DroneScout strategy: tracks the intruder from a safe hover distance and broadcasts a global squad alarm.
+    /// </summary>
+    public sealed class BroadcastGlobalAlarmStrategy : IActionStrategy
+    {
+        private readonly TacticalGoapAgent _agent;
+        private readonly AgentMotor _motor;
+        private readonly AgentSensors _sensors;
+        private float _broadcastCooldown;
+        private bool _hasBroadcastedOnce;
+
+        public bool CanPerform => _sensors.HasTargetMemory;
+        public bool IsComplete { get; private set; }
+
+        public BroadcastGlobalAlarmStrategy(TacticalGoapAgent agent, AgentMotor motor, AgentSensors sensors)
+        {
+            _agent = agent;
+            _motor = motor;
+            _sensors = sensors;
+        }
+
+        public void Start()
+        {
+            IsComplete = false;
+            _broadcastCooldown = 0.25f;
+            _hasBroadcastedOnce = false;
+            _motor.Stop();
+        }
+
+        public void Tick(float deltaTime)
+        {
+            if (!_sensors.HasTargetMemory)
+            {
+                IsComplete = true;
+                return;
+            }
+
+            Vector3 targetPos = _sensors.CanSeeTarget
+                ? _sensors.TargetTransform.position
+                : _sensors.LastKnownTargetPosition;
+
+            _motor.FacePosition(targetPos, deltaTime);
+
+            float dist = Vector3.Distance(_motor.transform.position, targetPos);
+            if (dist > 8.5f)
+            {
+                _motor.SetDestination(targetPos);
+            }
+            else if (dist < 4.5f)
+            {
+                Vector3 away = (_motor.transform.position - targetPos).normalized;
+                _motor.SetDestination(_motor.transform.position + away * 3f);
+            }
+            else
+            {
+                _motor.Stop();
+            }
+
+            _broadcastCooldown -= deltaTime;
+            if (_broadcastCooldown <= 0f)
+            {
+                _agent.BroadcastGlobalAlarm(targetPos);
+                CyberpunkAudioSynth.Instance?.PlayAlert();
+                CyberpunkVFXManager.Instance?.SpawnShockwave(_agent.transform.position, new Color(1f, 0.2f, 0.65f), 26f, 0.85f);
+
+                if (_hasBroadcastedOnce)
+                {
+                    IsComplete = true;
+                    return;
+                }
+                _hasBroadcastedOnce = true;
+                _broadcastCooldown = 3.2f;
+            }
+        }
+
+        public void Stop() => _motor.Stop();
+    }
+
+    /// <summary>
+    /// HeavyEnforcer tactical cover strategy: computes an occluded position behind cover blocks relative to the intruder.
+    /// </summary>
+    public sealed class TakeCoverStrategy : IActionStrategy
+    {
+        private readonly AgentMotor _motor;
+        private readonly AgentSensors _sensors;
+        private readonly IReadOnlyList<Transform> _coverBlocks;
+        private readonly Action _onCovered;
+        private float _hunkerTimer;
+        private bool _arrived;
+
+        public bool CanPerform => _coverBlocks != null && _coverBlocks.Count > 0;
+        public bool IsComplete { get; private set; }
+
+        public TakeCoverStrategy(AgentMotor motor, AgentSensors sensors, IReadOnlyList<Transform> coverBlocks, Action onCovered = null)
+        {
+            _motor = motor;
+            _sensors = sensors;
+            _coverBlocks = coverBlocks;
+            _onCovered = onCovered;
+        }
+
+        public void Start()
+        {
+            IsComplete = false;
+            _arrived = false;
+            _hunkerTimer = 1.2f;
+            Vector3 bestSpot = FindBestCoverPoint();
+            _motor.SetDestination(bestSpot);
+        }
+
+        public void Tick(float deltaTime)
+        {
+            if (!_arrived)
+            {
+                if (_motor.HasArrived)
+                {
+                    _arrived = true;
+                    _motor.Stop();
+                }
+                return;
+            }
+
+            _hunkerTimer -= deltaTime;
+            if (_hunkerTimer <= 0f)
+            {
+                _onCovered?.Invoke();
+                IsComplete = true;
+            }
+        }
+
+        public void Stop() => _motor.Stop();
+
+        private Vector3 FindBestCoverPoint()
+        {
+            Vector3 threatPos = _sensors.TargetTransform != null
+                ? _sensors.TargetTransform.position
+                : _sensors.LastKnownTargetPosition;
+
+            Vector3 bestPoint = _motor.transform.position;
+            float bestScore = float.MaxValue;
+
+            Vector3[] offsets = new Vector3[]
+            {
+                new Vector3(0f, 0f, 2.2f),
+                new Vector3(0f, 0f, -2.2f),
+                new Vector3(2.2f, 0f, 0f),
+                new Vector3(-2.2f, 0f, 0f)
+            };
+
+            for (int i = 0; i < _coverBlocks.Count; i++)
+            {
+                Transform block = _coverBlocks[i];
+                if (block == null) continue;
+
+                for (int o = 0; o < offsets.Length; o++)
+                {
+                    Vector3 candidate = new Vector3(block.position.x, 0f, block.position.z) + offsets[o];
+                    Vector3 fromThreat = new Vector3(candidate.x, 1.0f, candidate.z) - new Vector3(threatPos.x, 1.0f, threatPos.z);
+                    float distThreat = fromThreat.magnitude;
+                    bool occluded = distThreat > 0.5f &&
+                        Physics.Raycast(new Vector3(threatPos.x, 1.0f, threatPos.z), fromThreat.normalized, out RaycastHit hit, distThreat, ~0, QueryTriggerInteraction.Ignore) &&
+                        (hit.transform == block || hit.transform.IsChildOf(block));
+
+                    float distSelf = Vector3.Distance(_motor.transform.position, candidate);
+                    float score = distSelf + (occluded ? 0f : 25f);
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestPoint = candidate;
+                    }
+                }
+            }
+
+            return bestPoint;
+        }
     }
 
     public sealed class MoveAndInteractStationStrategy : IActionStrategy

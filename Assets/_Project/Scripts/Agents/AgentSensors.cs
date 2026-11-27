@@ -1,16 +1,20 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace GoapSandbox.Agents
 {
     /// <summary>
-    /// Perception module for tactical agents: vision cone with line-of-sight raycast and acoustic ping memory.
+    /// Perception module for tactical agents: vision cone with line-of-sight raycast,
+    /// stealth cloak & sighting grace period, acoustic ping memory, and fallen-ally detection.
     /// </summary>
     public sealed class AgentSensors : MonoBehaviour
     {
         [Header("Vision")]
-        [SerializeField] private float viewDistance = 14f;
-        [SerializeField, Range(10f, 180f)] private float viewAngle = 110f;
+        [SerializeField] private float viewDistance = 12.5f;
+        [SerializeField, Range(10f, 180f)] private float viewAngle = 100f;
         [SerializeField] private LayerMask occlusionMask = ~0;
+        [SerializeField] private float sightingGraceSeconds = 0.35f;
 
         [Header("Memory")]
         [SerializeField] private float targetMemorySeconds = 4f;
@@ -21,20 +25,35 @@ namespace GoapSandbox.Agents
         public LayerMask OcclusionMask => occlusionMask;
 
         public Transform TargetTransform { get; private set; }
+        public IntruderController TargetIntruder { get; private set; }
         public Vector3 LastKnownTargetPosition { get; private set; }
+        public bool RawCanSeeTarget { get; private set; }
         public bool CanSeeTarget { get; private set; }
+        public float SightExposureNormalized => Mathf.Clamp01(_sightExposureTimer / Mathf.Max(0.05f, sightingGraceSeconds));
         public bool HasTargetMemory => TargetTransform != null && (CanSeeTarget || _targetMemoryTimer > 0f);
 
         public bool HasPendingPing { get; private set; }
         public Vector3 LastPingPosition { get; private set; }
         public bool WasTargetSeenLastFrame { get; private set; }
 
+        public event Action OnIntruderDetected;
+
         private float _targetMemoryTimer;
         private float _pingMemoryTimer;
+        private float _sightExposureTimer;
+        private readonly HashSet<TacticalGoapAgent> _reportedFallenAgents = new HashSet<TacticalGoapAgent>();
+
+        public void ConfigureVision(float distance, float angle, float graceSeconds = 0.35f)
+        {
+            viewDistance = distance;
+            viewAngle = angle;
+            sightingGraceSeconds = graceSeconds;
+        }
 
         public void SetTarget(Transform target)
         {
             TargetTransform = target;
+            TargetIntruder = target != null ? target.GetComponent<IntruderController>() : null;
         }
 
         public void ReceiveAcousticPing(Vector3 worldPosition)
@@ -46,7 +65,6 @@ namespace GoapSandbox.Agents
 
         public void ReceiveSquadAlert(Vector3 intruderPosition)
         {
-            // Squad radio updates ping/search position unless we already have direct line of sight.
             if (CanSeeTarget) return;
             LastPingPosition = intruderPosition;
             HasPendingPing = true;
@@ -65,20 +83,42 @@ namespace GoapSandbox.Agents
             return Vector3.Distance(transform.position, TargetTransform.position);
         }
 
-        public void TickSensors(float deltaTime)
+        public void TickSensors(float deltaTime, bool isDisabled)
         {
+            if (isDisabled)
+            {
+                RawCanSeeTarget = false;
+                CanSeeTarget = false;
+                _sightExposureTimer = 0f;
+                return;
+            }
+
             WasTargetSeenLastFrame = CanSeeTarget;
-            CanSeeTarget = EvaluateVision();
+            RawCanSeeTarget = EvaluateVision();
+
+            if (RawCanSeeTarget)
+            {
+                _sightExposureTimer = Mathf.Min(sightingGraceSeconds, _sightExposureTimer + deltaTime);
+                CanSeeTarget = _sightExposureTimer >= sightingGraceSeconds;
+            }
+            else
+            {
+                _sightExposureTimer = Mathf.Max(0f, _sightExposureTimer - deltaTime * 1.5f);
+                CanSeeTarget = false;
+            }
 
             if (CanSeeTarget)
             {
+                if (!WasTargetSeenLastFrame)
+                {
+                    OnIntruderDetected?.Invoke();
+                }
                 LastKnownTargetPosition = TargetTransform.position;
                 _targetMemoryTimer = targetMemorySeconds;
             }
             else if (_targetMemoryTimer > 0f)
             {
                 _targetMemoryTimer -= deltaTime;
-                // When direct sight breaks, keep a ping at LastKnownTargetPosition so the agent searches behind cover.
                 if (WasTargetSeenLastFrame)
                 {
                     ReceiveAcousticPing(LastKnownTargetPosition);
@@ -95,6 +135,29 @@ namespace GoapSandbox.Agents
             }
         }
 
+        public bool CheckForFallenAllies(IReadOnlyList<TacticalGoapAgent> agents, out Vector3 bodyPos)
+        {
+            bodyPos = Vector3.zero;
+            if (agents == null) return false;
+
+            for (int i = 0; i < agents.Count; i++)
+            {
+                TacticalGoapAgent ally = agents[i];
+                if (ally == null || !ally.IsNeutralized) continue;
+                if (_reportedFallenAgents.Contains(ally)) continue;
+
+                if (CanSeePoint(ally.transform.position, ally.transform))
+                {
+                    _reportedFallenAgents.Add(ally);
+                    bodyPos = ally.transform.position;
+                    ReceiveAcousticPing(bodyPos);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private bool EvaluateVision()
         {
             if (TargetTransform == null || !TargetTransform.gameObject.activeInHierarchy)
@@ -102,8 +165,18 @@ namespace GoapSandbox.Agents
                 return false;
             }
 
+            if (TargetIntruder != null && TargetIntruder.IsCloaked)
+            {
+                return false;
+            }
+
+            return CanSeePoint(TargetTransform.position, TargetTransform);
+        }
+
+        private bool CanSeePoint(Vector3 targetPoint, Transform expectedRoot)
+        {
             Vector3 eyePos = new Vector3(transform.position.x, 1.0f, transform.position.z);
-            Vector3 targetPos = new Vector3(TargetTransform.position.x, 1.0f, TargetTransform.position.z);
+            Vector3 targetPos = new Vector3(targetPoint.x, 1.0f, targetPoint.z);
             Vector3 toTarget = targetPos - eyePos;
             float distance = toTarget.magnitude;
 
@@ -115,7 +188,11 @@ namespace GoapSandbox.Agents
 
             if (Physics.Raycast(eyePos, toTarget.normalized, out RaycastHit hit, distance, occlusionMask, QueryTriggerInteraction.Ignore))
             {
-                return hit.transform == TargetTransform || hit.transform.IsChildOf(TargetTransform);
+                if (expectedRoot != null && (hit.transform == expectedRoot || hit.transform.IsChildOf(expectedRoot)))
+                {
+                    return true;
+                }
+                return hit.transform.GetComponent<TacticalGoapAgent>() != null && expectedRoot == hit.transform;
             }
 
             return true;

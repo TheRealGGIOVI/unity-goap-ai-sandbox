@@ -1,0 +1,758 @@
+using System.Collections.Generic;
+using System.Text;
+using GoapSandbox.Agents;
+using GoapSandbox.Audio;
+using GoapSandbox.Gameplay;
+using GoapSandbox.GOAP;
+using GoapSandbox.VFX;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
+
+namespace GoapSandbox.UI
+{
+    /// <summary>
+    /// Full uGUI Cyberpunk HUD: Mission Banner, Netrunner HP/Energy & Abilities Bar,
+    /// Collapsible GOAP A* Inspector, In-Game Benchmark Modal, World-Space Overlays, and Rank End-Screen.
+    /// </summary>
+    public sealed class CyberpunkHUDController : MonoBehaviour
+    {
+        private sealed class AgentCardUI
+        {
+            public GameObject Root;
+            public UnityEngine.UI.Text Header;
+            public UnityEngine.UI.Text Status;
+            public UnityEngine.UI.Text PlanText;
+            public TacticalGoapAgent Agent;
+        }
+
+        private sealed class FloatingLabel
+        {
+            public RectTransform Rect;
+            public UnityEngine.UI.Image Background;
+            public UnityEngine.UI.Text Label;
+        }
+
+        private static readonly Color BgDark = new Color(0.04f, 0.06f, 0.11f, 0.88f);
+        private static readonly Color BgCard = new Color(0.07f, 0.10f, 0.17f, 0.92f);
+        private static readonly Color NeonCyan = new Color(0.05f, 0.90f, 1.0f, 1f);
+        private static readonly Color NeonMagenta = new Color(1.0f, 0.16f, 0.52f, 1f);
+        private static readonly Color NeonGreen = new Color(0.15f, 1.0f, 0.53f, 1f);
+        private static readonly Color NeonAmber = new Color(1.0f, 0.68f, 0.12f, 1f);
+        private static readonly Color TextLight = new Color(0.92f, 0.96f, 1.0f, 1f);
+        private static readonly Color TextMuted = new Color(0.62f, 0.72f, 0.84f, 1f);
+
+        private readonly List<TacticalGoapAgent> _agents = new List<TacticalGoapAgent>();
+        private readonly List<HackTerminal> _terminals = new List<HackTerminal>();
+        private readonly List<SecurityTurret> _turrets = new List<SecurityTurret>();
+        private readonly List<AgentCardUI> _agentCards = new List<AgentCardUI>();
+        private readonly List<FloatingLabel> _agentLabels = new List<FloatingLabel>();
+        private readonly List<FloatingLabel> _worldPromptLabels = new List<FloatingLabel>();
+
+        private IntruderController _intruder;
+        private LevelManager _levelManager;
+        private Camera _mainCam;
+        private Font _font;
+        private Canvas _canvas;
+        private RectTransform _canvasRect;
+
+        // Mission Banner UI
+        private UnityEngine.UI.Text _missionHeader;
+        private UnityEngine.UI.Text _missionDetails;
+        private UnityEngine.UI.Image _extractionBadge;
+        private UnityEngine.UI.Text _extractionBadgeText;
+
+        // Bottom Netrunner Bar UI
+        private UnityEngine.UI.Image _hpFill;
+        private UnityEngine.UI.Text _hpText;
+        private UnityEngine.UI.Image _energyFill;
+        private UnityEngine.UI.Text _energyText;
+        private UnityEngine.UI.Text _dashSlotText;
+        private UnityEngine.UI.Text _empSlotText;
+        private UnityEngine.UI.Text _cloakSlotText;
+        private UnityEngine.UI.Text _takedownSlotText;
+
+        // Left GOAP Inspector UI
+        private GameObject _inspectorPanel;
+        private GameObject _inspectorShowBtn;
+        private UnityEngine.UI.Text _autoWanderBtnText;
+        private bool _inspectorVisible = true;
+
+        // Benchmark Modal UI
+        private GameObject _benchmarkModal;
+        private UnityEngine.UI.Text _benchmarkBodyText;
+
+        // End Screen Modal UI
+        private GameObject _endModal;
+        private UnityEngine.UI.Text _endTitleText;
+        private UnityEngine.UI.Text _endRankText;
+        private UnityEngine.UI.Text _endStatsText;
+        private GameObject _nextSectorBtn;
+        private UnityEngine.UI.Text _nextSectorBtnText;
+
+        private GameObject _pingMarker;
+        private float _pingMarkerTimer;
+
+        public void Initialize(
+            List<TacticalGoapAgent> agents,
+            IntruderController intruder,
+            LevelManager levelManager,
+            List<HackTerminal> terminals,
+            List<SecurityTurret> turrets)
+        {
+            _agents.Clear();
+            if (agents != null) _agents.AddRange(agents);
+            _terminals.Clear();
+            if (terminals != null) _terminals.AddRange(terminals);
+            _turrets.Clear();
+            if (turrets != null) _turrets.AddRange(turrets);
+
+            _intruder = intruder;
+            _levelManager = levelManager;
+            _mainCam = Camera.main;
+
+            EnsurePingMarker();
+            EnsureEventSystem();
+            EnsureCanvasBuilt();
+            RebuildInspectorAgentCards();
+            EnsureFloatingLabelPools();
+
+            if (_endModal != null) _endModal.SetActive(false);
+        }
+
+        private void Update()
+        {
+            if (_pingMarkerTimer > 0f)
+            {
+                _pingMarkerTimer -= Time.deltaTime;
+                if (_pingMarkerTimer <= 0f && _pingMarker != null) _pingMarker.SetActive(false);
+            }
+
+            if (Keyboard.current != null && Keyboard.current.tabKey.wasPressedThisFrame)
+            {
+                ToggleInspector(!_inspectorVisible);
+            }
+
+            if (_levelManager != null && _levelManager.State == MatchState.Playing)
+            {
+                HandleMousePing();
+            }
+
+            RefreshHudText();
+            RefreshFloatingWorldLabels();
+        }
+
+        private void HandleMousePing()
+        {
+            if (Mouse.current == null || !Mouse.current.leftButton.wasPressedThisFrame) return;
+            if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject()) return;
+            if (_mainCam == null) _mainCam = Camera.main;
+            if (_mainCam == null) return;
+
+            Vector2 mousePos = Mouse.current.position.ReadValue();
+            Ray ray = _mainCam.ScreenPointToRay(mousePos);
+            if (Physics.Raycast(ray, out RaycastHit hit, 120f))
+            {
+                EmitPingAt(hit.point);
+            }
+        }
+
+        private void EmitPingAt(Vector3 point)
+        {
+            Vector3 flatPoint = new Vector3(point.x, 0.06f, point.z);
+            if (_pingMarker != null)
+            {
+                _pingMarker.transform.position = flatPoint;
+                _pingMarker.SetActive(true);
+                _pingMarkerTimer = 2.2f;
+            }
+
+            CyberpunkAudioSynth.Instance?.PlayPing();
+            CyberpunkVFXManager.Instance?.SpawnShockwave(flatPoint, NeonAmber, 6.5f, 0.55f);
+
+            for (int i = 0; i < _agents.Count; i++)
+            {
+                TacticalGoapAgent agent = _agents[i];
+                if (agent == null || agent.IsNeutralized) continue;
+                agent.GetComponent<AgentSensors>()?.ReceiveAcousticPing(flatPoint);
+            }
+        }
+
+        private void RefreshHudText()
+        {
+            if (_levelManager == null) return;
+
+            int mins = Mathf.FloorToInt(_levelManager.ElapsedTime / 60f);
+            int secs = Mathf.FloorToInt(_levelManager.ElapsedTime % 60f);
+            _missionHeader.text = string.Format("SECTOR {0:00} / {1:00}  //  TIME {2:00}:{3:00}",
+                _levelManager.CurrentSector, _levelManager.MaxSectors, mins, secs);
+            _missionDetails.text = string.Format("TERMINALS: {0} / {1}    |    DETECTIONS: {2}    |    TAKEDOWNS: {3}",
+                _levelManager.HackedCount, _levelManager.TotalTerminals, _levelManager.TimesDetected, _levelManager.TakedownsCount);
+
+            bool unlocked = _levelManager.ExtractionUnlocked;
+            _extractionBadge.color = unlocked ? new Color(0.08f, 0.36f, 0.2f, 0.95f) : new Color(0.32f, 0.10f, 0.14f, 0.95f);
+            _extractionBadgeText.color = unlocked ? NeonGreen : NeonMagenta;
+            _extractionBadgeText.text = unlocked ? "EXTRACTION OPEN — REACH GREEN PAD" : "EXTRACTION LOCKED — HACK ALL ORANGE TERMINALS";
+
+            if (_intruder != null)
+            {
+                float hpPct = Mathf.Clamp01(_intruder.Health / Mathf.Max(1f, _intruder.MaxHealth));
+                _hpFill.rectTransform.anchorMax = new Vector2(hpPct, 1f);
+                _hpText.text = string.Format("HP  {0:0} / {1:0}", _intruder.Health, _intruder.MaxHealth);
+
+                float enPct = Mathf.Clamp01(_intruder.Energy / Mathf.Max(1f, _intruder.MaxEnergy));
+                _energyFill.rectTransform.anchorMax = new Vector2(enPct, 1f);
+                _energyText.text = string.Format("NRG {0:0} / {1:0}", _intruder.Energy, _intruder.MaxEnergy);
+
+                _dashSlotText.text = _intruder.IsDashReady
+                    ? "[SHIFT] DASH\nREADY"
+                    : string.Format("[SHIFT] DASH\n{0:0.0}s", _intruder.DashCooldownRemaining);
+                _dashSlotText.color = _intruder.IsDashReady ? NeonCyan : TextMuted;
+
+                _empSlotText.text = _intruder.IsEmpReady
+                    ? "[Q] EMP (35)\nREADY"
+                    : (_intruder.EmpCooldownRemaining > 0f
+                        ? string.Format("[Q] EMP\n{0:0.0}s", _intruder.EmpCooldownRemaining)
+                        : "[Q] EMP\nLOW NRG");
+                _empSlotText.color = _intruder.IsEmpReady ? NeonCyan : TextMuted;
+
+                _cloakSlotText.text = _intruder.IsCloaked
+                    ? "[C] CLOAK\nACTIVE"
+                    : (_intruder.IsCloakReady
+                        ? "[C] CLOAK\nREADY"
+                        : string.Format("[C] CLOAK\n{0:0.0}s", _intruder.CloakCooldownRemaining));
+                _cloakSlotText.color = _intruder.IsCloaked ? NeonGreen : (_intruder.IsCloakReady ? NeonCyan : TextMuted);
+
+                bool hasTakedown = _intruder.TakedownCandidate != null;
+                _takedownSlotText.text = hasTakedown ? "[F] TAKEDOWN\nEXECUTE!" : "[F] TAKEDOWN\nBEHIND / EMP";
+                _takedownSlotText.color = hasTakedown ? NeonAmber : TextMuted;
+
+                if (_autoWanderBtnText != null)
+                {
+                    _autoWanderBtnText.text = _intruder.AutoWander ? "MANUAL WASD" : "AUTO-WANDER";
+                }
+            }
+
+            if (_inspectorVisible)
+            {
+                for (int i = 0; i < _agentCards.Count; i++)
+                {
+                    AgentCardUI card = _agentCards[i];
+                    TacticalGoapAgent agent = card.Agent;
+                    if (agent == null) continue;
+
+                    string arch = GetArchetypeShort(agent.Archetype);
+                    string stateTag = agent.IsNeutralized ? " [OFFLINE]" : (agent.IsEmpStunned ? " [EMP]" : "");
+                    card.Header.text = string.Format("{0} [{1}]{2}  |  HP:{3:0} SHD:{4:0} AMMO:{5}",
+                        agent.AgentId, arch, stateTag, agent.Health, agent.Shield, agent.Ammo);
+
+                    PlanResult plan = agent.LastPlan;
+                    string goalName = plan != null && plan.Goal != null ? plan.Goal.Name : "None";
+                    string actName = agent.CurrentAction != null ? agent.CurrentAction.Name : (agent.IsEmpStunned ? "EMP Stunned" : "Idle");
+                    string metrics = plan != null ? string.Format("{0}n / {1:0.000}ms", plan.NodesExpanded, plan.ElapsedMilliseconds) : "-";
+                    card.Status.text = string.Format("Goal: {0}  |  Act: {1}  ({2})", goalName, actName, metrics);
+
+                    var sb = new StringBuilder("Plan: ");
+                    if (agent.IsNeutralized)
+                    {
+                        sb.Append("NEUTRALIZED");
+                    }
+                    else
+                    {
+                        if (agent.CurrentAction != null) sb.Append("[").Append(agent.CurrentAction.Name).Append("]");
+                        IReadOnlyList<GoapAction> rem = agent.RemainingPlan;
+                        for (int q = 0; q < rem.Count; q++)
+                        {
+                            sb.Append(" -> ").Append(rem[q].Name);
+                        }
+                    }
+                    card.PlanText.text = sb.ToString();
+                }
+            }
+
+            if (_levelManager.State != MatchState.Playing && _endModal != null && !_endModal.activeSelf)
+            {
+                ShowEndScreen(_levelManager.State == MatchState.Victory);
+            }
+        }
+
+        private void RefreshFloatingWorldLabels()
+        {
+            if (_mainCam == null) _mainCam = Camera.main;
+            if (_mainCam == null || _canvasRect == null) return;
+
+            for (int i = 0; i < _agentLabels.Count; i++)
+            {
+                FloatingLabel lbl = _agentLabels[i];
+                if (i >= _agents.Count || _agents[i] == null)
+                {
+                    lbl.Rect.gameObject.SetActive(false);
+                    continue;
+                }
+
+                TacticalGoapAgent agent = _agents[i];
+                Vector3 worldPos = agent.transform.position + Vector3.up * (agent.IsNeutralized ? 0.9f : 1.95f);
+                if (!TryWorldToCanvas(worldPos, out Vector2 canvasPos))
+                {
+                    lbl.Rect.gameObject.SetActive(false);
+                    continue;
+                }
+
+                lbl.Rect.gameObject.SetActive(true);
+                lbl.Rect.anchoredPosition = canvasPos;
+
+                bool isTakedownTarget = _intruder != null && _intruder.TakedownCandidate == agent;
+                if (agent.IsNeutralized)
+                {
+                    lbl.Background.color = new Color(0.15f, 0.16f, 0.2f, 0.78f);
+                    lbl.Label.color = TextMuted;
+                    lbl.Label.text = string.Format("{0} [NEUTRALIZED]", agent.AgentId);
+                }
+                else if (isTakedownTarget)
+                {
+                    lbl.Background.color = new Color(0.42f, 0.24f, 0.04f, 0.95f);
+                    lbl.Label.color = NeonAmber;
+                    lbl.Label.text = string.Format("[F] STEALTH TAKEDOWN ({0})", agent.AgentId);
+                }
+                else if (agent.IsEmpStunned)
+                {
+                    lbl.Background.color = new Color(0.04f, 0.24f, 0.42f, 0.92f);
+                    lbl.Label.color = NeonCyan;
+                    lbl.Label.text = string.Format("{0} [EMP STUNNED {1:0.0}s]", agent.AgentId, agent.EmpStunRemaining);
+                }
+                else
+                {
+                    string act = agent.CurrentAction != null ? agent.CurrentAction.Name : "Idle";
+                    lbl.Background.color = BgDark;
+                    lbl.Label.color = agent.CanSeeIntruder ? NeonMagenta : TextLight;
+                    lbl.Label.text = string.Format("{0} [{1}]  {2}\nHP:{3:0}  SHD:{4:0}",
+                        agent.AgentId, GetArchetypeShort(agent.Archetype), act, agent.Health, agent.Shield);
+                }
+            }
+
+            int promptIdx = 0;
+            for (int i = 0; i < _terminals.Count && promptIdx < _worldPromptLabels.Count; i++)
+            {
+                HackTerminal t = _terminals[i];
+                if (t == null || t.IsHacked || t.ProgressNormalized <= 0.01f) continue;
+
+                if (TryWorldToCanvas(t.transform.position + Vector3.up * 1.65f, out Vector2 pos))
+                {
+                    FloatingLabel lbl = _worldPromptLabels[promptIdx++];
+                    lbl.Rect.gameObject.SetActive(true);
+                    lbl.Rect.anchoredPosition = pos;
+                    lbl.Background.color = new Color(0.06f, 0.24f, 0.16f, 0.92f);
+                    lbl.Label.color = NeonGreen;
+                    lbl.Label.text = string.Format("HACKING TERMINAL {0}%", Mathf.RoundToInt(t.ProgressNormalized * 100f));
+                }
+            }
+
+            for (int i = 0; i < _turrets.Count && promptIdx < _worldPromptLabels.Count; i++)
+            {
+                SecurityTurret turret = _turrets[i];
+                if (turret == null) continue;
+
+                bool showPrompt = turret.State != TurretState.AlliedHacked && (turret.IsPlayerInHackRange || turret.State == TurretState.EmpDisabled);
+                if (!showPrompt) continue;
+
+                if (TryWorldToCanvas(turret.transform.position + Vector3.up * 1.9f, out Vector2 pos))
+                {
+                    FloatingLabel lbl = _worldPromptLabels[promptIdx++];
+                    lbl.Rect.gameObject.SetActive(true);
+                    lbl.Rect.anchoredPosition = pos;
+
+                    if (turret.IsPlayerInHackRange)
+                    {
+                        int pct = Mathf.RoundToInt(turret.HackProgressNormalized * 100f);
+                        lbl.Background.color = new Color(0.08f, 0.25f, 0.20f, 0.94f);
+                        lbl.Label.color = NeonGreen;
+                        lbl.Label.text = pct > 0 ? string.Format("HACKING TURRET {0}%", pct) : "HOLD [E] TO HACK TURRET";
+                    }
+                    else
+                    {
+                        lbl.Background.color = new Color(0.05f, 0.22f, 0.36f, 0.9f);
+                        lbl.Label.color = NeonCyan;
+                        lbl.Label.text = "TURRET [EMP DISABLED]";
+                    }
+                }
+            }
+
+            for (int i = promptIdx; i < _worldPromptLabels.Count; i++)
+            {
+                _worldPromptLabels[i].Rect.gameObject.SetActive(false);
+            }
+        }
+
+        private bool TryWorldToCanvas(Vector3 worldPos, out Vector2 anchoredPos)
+        {
+            anchoredPos = Vector2.zero;
+            Vector3 screenPos = _mainCam.WorldToScreenPoint(worldPos);
+            if (screenPos.z <= 0f) return false;
+
+            return RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                _canvasRect,
+                new Vector2(screenPos.x, screenPos.y),
+                null,
+                out anchoredPos);
+        }
+
+        private void ShowEndScreen(bool victory)
+        {
+            _endModal.SetActive(true);
+            _endTitleText.text = victory ? "SECTOR CLEARED" : "MISSION FAILED";
+            _endTitleText.color = victory ? NeonGreen : NeonMagenta;
+            _endRankText.text = string.Format("RANK {0}", _levelManager.FinalRank);
+            _endRankText.color = _levelManager.FinalRank == "S" ? NeonCyan : (victory ? NeonGreen : NeonMagenta);
+
+            _endStatsText.text = string.Format(
+                "SCORE: {0}\nTIME: {1:0.0}s   |   DETECTIONS: {2}\nSTEALTH TAKEDOWNS: {3}   |   TURRETS HACKED: {4}",
+                _levelManager.FinalScore,
+                _levelManager.ElapsedTime,
+                _levelManager.TimesDetected,
+                _levelManager.TakedownsCount,
+                _levelManager.TurretsHackedCount);
+
+            _nextSectorBtn.SetActive(victory);
+            if (victory)
+            {
+                _nextSectorBtnText.text = _levelManager.CurrentSector < _levelManager.MaxSectors ? "NEXT SECTOR" : "RESTART CAMPAIGN";
+            }
+        }
+
+        private void RunBenchmarkAndShowModal()
+        {
+            List<BenchmarkTierResult> results = GoapBenchmarkRunner.RunSuite(new int[] { 5, 10, 25, 50 }, 50);
+            _benchmarkBodyText.text =
+                "Pure C# A* Planner Benchmark (50 ticks/agent across Guard, Drone & Heavy archetypes):\n\n" +
+                GoapBenchmarkRunner.FormatCompactSummary(results);
+            _benchmarkModal.SetActive(true);
+        }
+
+        private void ToggleInspector(bool visible)
+        {
+            _inspectorVisible = visible;
+            if (_inspectorPanel != null) _inspectorPanel.SetActive(visible);
+            if (_inspectorShowBtn != null) _inspectorShowBtn.SetActive(!visible);
+        }
+
+        private void EnsurePingMarker()
+        {
+            if (_pingMarker != null) return;
+            _pingMarker = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            _pingMarker.name = "AcousticPingMarker";
+            _pingMarker.transform.localScale = new Vector3(1.4f, 0.05f, 1.4f);
+            Destroy(_pingMarker.GetComponent<Collider>());
+            Material mat = new Material(Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
+            mat.color = NeonAmber;
+            mat.EnableKeyword("_EMISSION");
+            mat.SetColor("_EmissionColor", NeonAmber * 2.5f);
+            _pingMarker.GetComponent<Renderer>().material = mat;
+            _pingMarker.SetActive(false);
+        }
+
+        private void EnsureEventSystem()
+        {
+            if (FindAnyObjectByType<EventSystem>() != null) return;
+            GameObject esObj = new GameObject("EventSystem");
+            esObj.AddComponent<EventSystem>();
+            esObj.AddComponent<InputSystemUIInputModule>();
+        }
+
+        private void EnsureCanvasBuilt()
+        {
+            if (_canvas != null) return;
+
+            _font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+
+            GameObject canvasObj = new GameObject("CyberpunkHUDCanvas");
+            canvasObj.transform.SetParent(transform, false);
+            _canvas = canvasObj.AddComponent<Canvas>();
+            _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            _canvas.sortingOrder = 50;
+
+            UnityEngine.UI.CanvasScaler scaler = canvasObj.AddComponent<UnityEngine.UI.CanvasScaler>();
+            scaler.uiScaleMode = UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1920f, 1080f);
+            scaler.matchWidthOrHeight = 0.5f;
+
+            canvasObj.AddComponent<UnityEngine.UI.GraphicRaycaster>();
+            _canvasRect = canvasObj.GetComponent<RectTransform>();
+
+            // Layer 0 container for world-space labels (drawn behind HUD panels)
+            GameObject worldLayer = new GameObject("WorldOverlays");
+            worldLayer.transform.SetParent(canvasObj.transform, false);
+            RectTransform wlRect = worldLayer.AddComponent<RectTransform>();
+            wlRect.anchorMin = Vector2.zero;
+            wlRect.anchorMax = Vector2.one;
+            wlRect.offsetMin = Vector2.zero;
+            wlRect.offsetMax = Vector2.zero;
+
+            BuildMissionBanner(canvasObj.transform);
+            BuildNetrunnerBar(canvasObj.transform);
+            BuildInspectorPanel(canvasObj.transform);
+            BuildBenchmarkModal(canvasObj.transform);
+            BuildEndScreenModal(canvasObj.transform);
+        }
+
+        private void BuildMissionBanner(Transform parent)
+        {
+            GameObject panel = CreatePanel("MissionBanner", parent, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-20f, -20f), new Vector2(560f, 128f), BgDark, NeonCyan);
+            _missionHeader = CreateText("Header", panel.transform, new Vector2(16f, -12f), new Vector2(528f, 28f), 20, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft);
+            _missionDetails = CreateText("Details", panel.transform, new Vector2(16f, -44f), new Vector2(528f, 26f), 15, FontStyle.Normal, TextLight, TextAnchor.MiddleLeft);
+
+            GameObject badge = CreatePanel("ExtractionBadge", panel.transform, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 12f), new Vector2(-28f, 34f), new Color(0.3f, 0.1f, 0.14f, 0.95f), null);
+            _extractionBadge = badge.GetComponent<UnityEngine.UI.Image>();
+            _extractionBadgeText = CreateText("BadgeText", badge.transform, Vector2.zero, Vector2.zero, 14, FontStyle.Bold, NeonMagenta, TextAnchor.MiddleCenter, stretch: true);
+        }
+
+        private void BuildNetrunnerBar(Transform parent)
+        {
+            GameObject panel = CreatePanel("NetrunnerBar", parent, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 18f), new Vector2(760f, 118f), BgDark, NeonMagenta);
+
+            // HP & Energy Bars
+            CreateFillBar(panel.transform, new Vector2(18f, -14f), new Vector2(350f, 22f), new Color(0.24f, 0.08f, 0.14f, 1f), NeonMagenta, out _hpFill, out _hpText);
+            CreateFillBar(panel.transform, new Vector2(392f, -14f), new Vector2(350f, 22f), new Color(0.06f, 0.18f, 0.26f, 1f), NeonCyan, out _energyFill, out _energyText);
+
+            // 5 Ability Slots
+            _dashSlotText = CreateAbilitySlot(panel.transform, 18f, "[SHIFT] DASH\nREADY", NeonCyan);
+            _empSlotText = CreateAbilitySlot(panel.transform, 165f, "[Q] EMP (35)\nREADY", NeonCyan);
+            _cloakSlotText = CreateAbilitySlot(panel.transform, 312f, "[C] CLOAK\nREADY", NeonCyan);
+            _takedownSlotText = CreateAbilitySlot(panel.transform, 459f, "[F] TAKEDOWN\nBEHIND / EMP", NeonAmber);
+            CreateAbilitySlot(panel.transform, 606f, "[LMB] PING\n[E] HACK", TextLight);
+        }
+
+        private void BuildInspectorPanel(Transform parent)
+        {
+            _inspectorShowBtn = CreateButton("ShowInspectorBtn", parent, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, -20f), new Vector2(230f, 36f), "SHOW GOAP INSPECTOR [TAB]", BgDark, NeonCyan, () => ToggleInspector(true));
+            _inspectorShowBtn.SetActive(false);
+
+            _inspectorPanel = CreatePanel("GoapInspectorPanel", parent, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, -20f), new Vector2(455f, 700f), BgDark, NeonCyan);
+            CreateText("InspectorTitle", _inspectorPanel.transform, new Vector2(14f, -10f), new Vector2(320f, 28f), 18, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft).text = "GOAP A* LIVE INSPECTOR";
+
+            CreateButton("HideBtn", _inspectorPanel.transform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-12f, -10f), new Vector2(92f, 28f), "HIDE [TAB]", BgCard, TextLight, () => ToggleInspector(false));
+
+            GameObject autoBtn = CreateButton("AutoWanderBtn", _inspectorPanel.transform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(14f, -46f), new Vector2(190f, 30f), "AUTO-WANDER", BgCard, NeonAmber, () =>
+            {
+                if (_intruder != null) _intruder.AutoWander = !_intruder.AutoWander;
+            });
+            _autoWanderBtnText = autoBtn.GetComponentInChildren<UnityEngine.UI.Text>();
+
+            CreateButton("BenchmarkBtn", _inspectorPanel.transform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(214f, -46f), new Vector2(226f, 30f), "RUN A* BENCHMARK", new Color(0.08f, 0.24f, 0.30f, 1f), NeonCyan, RunBenchmarkAndShowModal);
+        }
+
+        private void RebuildInspectorAgentCards()
+        {
+            for (int i = 0; i < _agentCards.Count; i++)
+            {
+                if (_agentCards[i].Root != null) Destroy(_agentCards[i].Root);
+            }
+            _agentCards.Clear();
+
+            float y = -88f;
+            for (int i = 0; i < _agents.Count; i++)
+            {
+                TacticalGoapAgent agent = _agents[i];
+                if (agent == null) continue;
+
+                GameObject cardObj = CreatePanel("Card_" + agent.AgentId, _inspectorPanel.transform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, y), new Vector2(-24f, 134f), BgCard, null);
+
+                UnityEngine.UI.Text header = CreateText("Header", cardObj.transform, new Vector2(10f, -6f), new Vector2(410f, 22f), 14, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft);
+                UnityEngine.UI.Text status = CreateText("Status", cardObj.transform, new Vector2(10f, -30f), new Vector2(410f, 22f), 13, FontStyle.Normal, TextLight, TextAnchor.MiddleLeft);
+                UnityEngine.UI.Text planText = CreateText("Plan", cardObj.transform, new Vector2(10f, -54f), new Vector2(410f, 36f), 12, FontStyle.Normal, NeonAmber, TextAnchor.UpperLeft);
+
+                TacticalGoapAgent captured = agent;
+                CreateButton("DmgBtn", cardObj.transform, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(10f, 8f), new Vector2(124f, 26f), "-45 DMG", new Color(0.28f, 0.10f, 0.16f, 1f), TextLight, () => captured.ApplyDamage(45f));
+                CreateButton("AmmoBtn", cardObj.transform, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(142f, 8f), new Vector2(124f, 26f), "0 AMMO", new Color(0.24f, 0.18f, 0.08f, 1f), TextLight, () => captured.DrainAmmo());
+                CreateButton("ReplanBtn", cardObj.transform, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(274f, 8f), new Vector2(124f, 26f), "REPLAN", new Color(0.08f, 0.22f, 0.28f, 1f), TextLight, () => captured.ForceReplan());
+
+                _agentCards.Add(new AgentCardUI { Root = cardObj, Header = header, Status = status, PlanText = planText, Agent = agent });
+                y -= 142f;
+            }
+        }
+
+        private void EnsureFloatingLabelPools()
+        {
+            Transform worldLayer = _canvas.transform.Find("WorldOverlays");
+            while (_agentLabels.Count < _agents.Count)
+            {
+                _agentLabels.Add(CreateFloatingLabel("AgentLabel_" + _agentLabels.Count, worldLayer, new Vector2(210f, 40f), 12));
+            }
+            while (_worldPromptLabels.Count < 8)
+            {
+                _worldPromptLabels.Add(CreateFloatingLabel("PromptLabel_" + _worldPromptLabels.Count, worldLayer, new Vector2(210f, 28f), 13));
+            }
+        }
+
+        private FloatingLabel CreateFloatingLabel(string name, Transform parent, Vector2 size, int fontSize)
+        {
+            GameObject obj = new GameObject(name);
+            obj.transform.SetParent(parent, false);
+            RectTransform rect = obj.AddComponent<RectTransform>();
+            rect.sizeDelta = size;
+
+            UnityEngine.UI.Image bg = obj.AddComponent<UnityEngine.UI.Image>();
+            bg.color = BgDark;
+            bg.raycastTarget = false;
+
+            UnityEngine.UI.Text text = CreateText("Txt", obj.transform, Vector2.zero, Vector2.zero, fontSize, FontStyle.Bold, TextLight, TextAnchor.MiddleCenter, stretch: true);
+            obj.SetActive(false);
+            return new FloatingLabel { Rect = rect, Background = bg, Label = text };
+        }
+
+        private void BuildBenchmarkModal(Transform parent)
+        {
+            _benchmarkModal = CreatePanel("BenchmarkModal", parent, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(780f, 340f), new Color(0.03f, 0.05f, 0.10f, 0.96f), NeonCyan);
+            CreateText("BenchTitle", _benchmarkModal.transform, new Vector2(20f, -14f), new Vector2(600f, 32f), 22, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft).text = "GOAP A* PLANNER — EMPIRICAL BENCHMARK SUITE";
+            _benchmarkBodyText = CreateText("BenchBody", _benchmarkModal.transform, new Vector2(20f, -58f), new Vector2(740f, 210f), 16, FontStyle.Normal, TextLight, TextAnchor.UpperLeft);
+            CreateButton("CloseBenchBtn", _benchmarkModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 18f), new Vector2(180f, 38f), "CLOSE", BgCard, NeonCyan, () => _benchmarkModal.SetActive(false));
+            _benchmarkModal.SetActive(false);
+        }
+
+        private void BuildEndScreenModal(Transform parent)
+        {
+            _endModal = CreatePanel("EndScreenModal", parent, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(540f, 340f), new Color(0.03f, 0.05f, 0.10f, 0.96f), NeonGreen);
+            _endTitleText = CreateText("EndTitle", _endModal.transform, new Vector2(20f, -20f), new Vector2(500f, 40f), 28, FontStyle.Bold, NeonGreen, TextAnchor.MiddleCenter);
+            _endRankText = CreateText("EndRank", _endModal.transform, new Vector2(20f, -72f), new Vector2(500f, 54f), 42, FontStyle.Bold, NeonCyan, TextAnchor.MiddleCenter);
+            _endStatsText = CreateText("EndStats", _endModal.transform, new Vector2(24f, -140f), new Vector2(492f, 100f), 17, FontStyle.Normal, TextLight, TextAnchor.MiddleCenter);
+
+            CreateButton("RetryBtn", _endModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(-115f, 26f), new Vector2(200f, 44f), "RETRY SECTOR", BgCard, TextLight, () => _levelManager?.RetrySector());
+            _nextSectorBtn = CreateButton("NextBtn", _endModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(115f, 26f), new Vector2(200f, 44f), "NEXT SECTOR", new Color(0.08f, 0.30f, 0.18f, 1f), NeonGreen, () => _levelManager?.NextSector());
+            _nextSectorBtnText = _nextSectorBtn.GetComponentInChildren<UnityEngine.UI.Text>();
+            _endModal.SetActive(false);
+        }
+
+        private GameObject CreatePanel(string name, Transform parent, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 pos, Vector2 size, Color bgColor, Color? accentColor)
+        {
+            GameObject obj = new GameObject(name);
+            obj.transform.SetParent(parent, false);
+            RectTransform rt = obj.AddComponent<RectTransform>();
+            rt.anchorMin = anchorMin;
+            rt.anchorMax = anchorMax;
+            rt.pivot = pivot;
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+
+            UnityEngine.UI.Image img = obj.AddComponent<UnityEngine.UI.Image>();
+            img.color = bgColor;
+
+            if (accentColor.HasValue)
+            {
+                GameObject accent = new GameObject("TopAccent");
+                accent.transform.SetParent(obj.transform, false);
+                RectTransform art = accent.AddComponent<RectTransform>();
+                art.anchorMin = new Vector2(0f, 1f);
+                art.anchorMax = new Vector2(1f, 1f);
+                art.pivot = new Vector2(0.5f, 1f);
+                art.anchoredPosition = Vector2.zero;
+                art.sizeDelta = new Vector2(0f, 3f);
+                UnityEngine.UI.Image aImg = accent.AddComponent<UnityEngine.UI.Image>();
+                aImg.color = accentColor.Value;
+                aImg.raycastTarget = false;
+            }
+
+            return obj;
+        }
+
+        private UnityEngine.UI.Text CreateText(string name, Transform parent, Vector2 pos, Vector2 size, int fontSize, FontStyle style, Color color, TextAnchor align, bool stretch = false)
+        {
+            GameObject obj = new GameObject(name);
+            obj.transform.SetParent(parent, false);
+            RectTransform rt = obj.AddComponent<RectTransform>();
+
+            if (stretch)
+            {
+                rt.anchorMin = Vector2.zero;
+                rt.anchorMax = Vector2.one;
+                rt.offsetMin = new Vector2(6f, 2f);
+                rt.offsetMax = new Vector2(-6f, -2f);
+            }
+            else
+            {
+                rt.anchorMin = new Vector2(0f, 1f);
+                rt.anchorMax = new Vector2(0f, 1f);
+                rt.pivot = new Vector2(0f, 1f);
+                rt.anchoredPosition = pos;
+                rt.sizeDelta = size;
+            }
+
+            UnityEngine.UI.Text text = obj.AddComponent<UnityEngine.UI.Text>();
+            text.font = _font;
+            text.fontSize = fontSize;
+            text.fontStyle = style;
+            text.color = color;
+            text.alignment = align;
+            text.raycastTarget = false;
+            return text;
+        }
+
+        private GameObject CreateButton(string name, Transform parent, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 pos, Vector2 size, string label, Color bgColor, Color textColor, UnityEngine.Events.UnityAction onClick)
+        {
+            GameObject obj = new GameObject(name);
+            obj.transform.SetParent(parent, false);
+            RectTransform rt = obj.AddComponent<RectTransform>();
+            rt.anchorMin = anchorMin;
+            rt.anchorMax = anchorMax;
+            rt.pivot = pivot;
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+
+            UnityEngine.UI.Image img = obj.AddComponent<UnityEngine.UI.Image>();
+            img.color = bgColor;
+
+            UnityEngine.UI.Button btn = obj.AddComponent<UnityEngine.UI.Button>();
+            btn.targetGraphic = img;
+            btn.onClick.AddListener(onClick);
+
+            UnityEngine.UI.Text txt = CreateText("Label", obj.transform, Vector2.zero, Vector2.zero, 13, FontStyle.Bold, textColor, TextAnchor.MiddleCenter, stretch: true);
+            txt.text = label;
+            return obj;
+        }
+
+        private void CreateFillBar(Transform parent, Vector2 pos, Vector2 size, Color trackColor, Color fillColor, out UnityEngine.UI.Image fillImg, out UnityEngine.UI.Text label)
+        {
+            GameObject track = new GameObject("BarTrack");
+            track.transform.SetParent(parent, false);
+            RectTransform rt = track.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0f, 1f);
+            rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+            UnityEngine.UI.Image trackImg = track.AddComponent<UnityEngine.UI.Image>();
+            trackImg.color = trackColor;
+            trackImg.raycastTarget = false;
+
+            GameObject fill = new GameObject("Fill");
+            fill.transform.SetParent(track.transform, false);
+            RectTransform frt = fill.AddComponent<RectTransform>();
+            frt.anchorMin = Vector2.zero;
+            frt.anchorMax = Vector2.one;
+            frt.offsetMin = Vector2.zero;
+            frt.offsetMax = Vector2.zero;
+            fillImg = fill.AddComponent<UnityEngine.UI.Image>();
+            fillImg.color = fillColor;
+            fillImg.raycastTarget = false;
+
+            label = CreateText("BarLabel", track.transform, Vector2.zero, Vector2.zero, 13, FontStyle.Bold, TextLight, TextAnchor.MiddleCenter, stretch: true);
+        }
+
+        private UnityEngine.UI.Text CreateAbilitySlot(Transform parent, float x, string text, Color color)
+        {
+            GameObject slot = CreatePanel("AbilitySlot", parent, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(x, 14f), new Vector2(136f, 54f), BgCard, null);
+            UnityEngine.UI.Text lbl = CreateText("Text", slot.transform, Vector2.zero, Vector2.zero, 13, FontStyle.Bold, color, TextAnchor.MiddleCenter, stretch: true);
+            lbl.text = text;
+            return lbl;
+        }
+
+        private static string GetArchetypeShort(AgentArchetype arch)
+        {
+            switch (arch)
+            {
+                case AgentArchetype.DroneScout: return "DRONE";
+                case AgentArchetype.HeavyEnforcer: return "HEAVY";
+                default: return "GUARD";
+            }
+        }
+    }
+}

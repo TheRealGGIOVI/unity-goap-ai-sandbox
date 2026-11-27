@@ -1,5 +1,6 @@
 using System;
-using GoapSandbox.Agents;
+using GoapSandbox.Audio;
+using GoapSandbox.VFX;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -11,7 +12,7 @@ namespace GoapSandbox.Gameplay
     public sealed class HackTerminal : MonoBehaviour
     {
         [SerializeField] private float hackRadius = 2.4f;
-        [SerializeField] private float hackDuration = 2.5f;
+        [SerializeField] private float hackDuration = 2.4f;
 
         public bool IsHacked { get; private set; }
         public float ProgressNormalized => Mathf.Clamp01(_progress / hackDuration);
@@ -49,11 +50,14 @@ namespace GoapSandbox.Gameplay
             {
                 float speedMultiplier = (Keyboard.current != null && Keyboard.current.eKey.isPressed) ? 1.6f : 1.0f;
                 _progress += Time.deltaTime * speedMultiplier;
+                CyberpunkAudioSynth.Instance?.PlayHackTick();
 
                 if (_progress >= hackDuration)
                 {
                     IsHacked = true;
                     ApplyColor(HackedColor, 2.4f);
+                    CyberpunkAudioSynth.Instance?.PlayHackComplete();
+                    CyberpunkVFXManager.Instance?.SpawnShockwave(transform.position, HackedColor, 4.5f, 0.45f);
                     OnHacked?.Invoke(this);
                 }
             }
