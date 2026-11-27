@@ -52,6 +52,7 @@ namespace GoapSandbox.UI
         private static readonly Color NeonAmber = new Color(1.0f, 0.68f, 0.12f, 1f);
         private static readonly Color TextLight = new Color(0.92f, 0.96f, 1.0f, 1f);
         private static readonly Color TextMuted = new Color(0.60f, 0.72f, 0.84f, 1f);
+        private const float TextSupersample = 2f;
 
         private LevelManager _levelManager;
         private CyberpunkVFXManager _vfx;
@@ -342,6 +343,7 @@ namespace GoapSandbox.UI
             scaler.uiScaleMode = UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             scaler.matchWidthOrHeight = 0.5f;
+            scaler.dynamicPixelsPerUnit = 2f;
 
             canvasObj.AddComponent<UnityEngine.UI.GraphicRaycaster>();
 
@@ -782,10 +784,11 @@ namespace GoapSandbox.UI
 
             if (stretch)
             {
-                rt.anchorMin = Vector2.zero;
-                rt.anchorMax = Vector2.one;
-                rt.offsetMin = new Vector2(10f, 4f);
-                rt.offsetMax = new Vector2(-10f, -4f);
+                rt.pivot = new Vector2(0.5f, 0.5f);
+                rt.anchorMin = new Vector2(-0.5f, -0.5f);
+                rt.anchorMax = new Vector2(1.5f, 1.5f);
+                rt.offsetMin = new Vector2(10f * TextSupersample, 4f * TextSupersample);
+                rt.offsetMax = new Vector2(-10f * TextSupersample, -4f * TextSupersample);
             }
             else
             {
@@ -793,12 +796,13 @@ namespace GoapSandbox.UI
                 rt.anchorMax = new Vector2(0f, 1f);
                 rt.pivot = new Vector2(0f, 1f);
                 rt.anchoredPosition = pos;
-                rt.sizeDelta = size;
+                rt.sizeDelta = size * TextSupersample;
             }
+            rt.localScale = new Vector3(1f / TextSupersample, 1f / TextSupersample, 1f);
 
             UnityEngine.UI.Text text = obj.AddComponent<UnityEngine.UI.Text>();
             text.font = _font;
-            text.fontSize = fontSize;
+            text.fontSize = Mathf.Clamp(Mathf.RoundToInt(fontSize * TextSupersample), 16, 140);
             text.fontStyle = style;
             text.color = color;
             text.alignment = align;
@@ -949,7 +953,7 @@ namespace GoapSandbox.UI
         {
             UnityEngine.UI.Shadow shadow = text.gameObject.AddComponent<UnityEngine.UI.Shadow>();
             shadow.effectColor = new Color(0f, 0f, 0f, 0.9f);
-            shadow.effectDistance = new Vector2(1.5f, -1.5f);
+            shadow.effectDistance = new Vector2(2f, -2f);
         }
     }
 }
