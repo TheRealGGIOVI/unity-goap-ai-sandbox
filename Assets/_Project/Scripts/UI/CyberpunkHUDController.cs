@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Text;
 using GoapSandbox.Agents;
 using GoapSandbox.Audio;
+using GoapSandbox.Core;
 using GoapSandbox.Gameplay;
 using GoapSandbox.GOAP;
 using GoapSandbox.VFX;
@@ -143,10 +144,24 @@ namespace GoapSandbox.UI
             EnsurePingMarker();
             EnsureEventSystem();
             EnsureCanvasBuilt();
+            _canvas.enabled = true;
             RebuildInspectorAgentCards();
             EnsureFloatingLabelPools();
+            ToggleInspector(GameSettings.ShowInspectorOnStart);
 
             if (_endModal != null) _endModal.SetActive(false);
+        }
+
+        public void SetHudVisible(bool visible)
+        {
+            if (_canvas != null) _canvas.enabled = visible;
+            if (!visible)
+            {
+                _agents.Clear();
+                _agentSensors.Clear();
+                _terminals.Clear();
+                _turrets.Clear();
+            }
         }
 
         private void OnDestroy()
@@ -156,13 +171,15 @@ namespace GoapSandbox.UI
 
         private void Update()
         {
+            if (_canvas == null || !_canvas.enabled) return;
             if (_pingMarkerTimer > 0f)
             {
                 _pingMarkerTimer -= Time.deltaTime;
                 if (_pingMarkerTimer <= 0f && _pingMarker != null) _pingMarker.SetActive(false);
             }
 
-            if (Keyboard.current != null && Keyboard.current.tabKey.wasPressedThisFrame)
+            if (Keyboard.current != null && Keyboard.current.tabKey.wasPressedThisFrame &&
+                _levelManager != null && _levelManager.State == MatchState.Playing)
             {
                 ToggleInspector(!_inspectorVisible);
             }
@@ -549,7 +566,8 @@ namespace GoapSandbox.UI
         private void BuildMissionBanner(Transform parent)
         {
             GameObject panel = CreatePanel("MissionBanner", parent, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-20f, -20f), new Vector2(560f, 128f), BgDark, NeonCyan);
-            _missionHeader = CreateText("Header", panel.transform, new Vector2(16f, -12f), new Vector2(528f, 28f), 20, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft);
+            _missionHeader = CreateText("Header", panel.transform, new Vector2(16f, -12f), new Vector2(410f, 28f), 20, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft);
+            CreateButton("PauseHudBtn", panel.transform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-14f, -10f), new Vector2(114f, 30f), "[ESC] PAUSE", BgCard, NeonAmber, () => _levelManager?.PauseGame());
             _missionDetails = CreateText("Details", panel.transform, new Vector2(16f, -44f), new Vector2(528f, 26f), 15, FontStyle.Normal, TextLight, TextAnchor.MiddleLeft);
 
             GameObject badge = CreatePanel("ExtractionBadge", panel.transform, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 12f), new Vector2(-28f, 34f), new Color(0.3f, 0.1f, 0.14f, 0.95f), null);
@@ -672,13 +690,14 @@ namespace GoapSandbox.UI
 
         private void BuildEndScreenModal(Transform parent)
         {
-            _endModal = CreatePanel("EndScreenModal", parent, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(540f, 340f), new Color(0.03f, 0.05f, 0.10f, 0.96f), NeonGreen);
-            _endTitleText = CreateText("EndTitle", _endModal.transform, new Vector2(20f, -20f), new Vector2(500f, 40f), 28, FontStyle.Bold, NeonGreen, TextAnchor.MiddleCenter);
-            _endRankText = CreateText("EndRank", _endModal.transform, new Vector2(20f, -72f), new Vector2(500f, 54f), 42, FontStyle.Bold, NeonCyan, TextAnchor.MiddleCenter);
-            _endStatsText = CreateText("EndStats", _endModal.transform, new Vector2(24f, -140f), new Vector2(492f, 100f), 17, FontStyle.Normal, TextLight, TextAnchor.MiddleCenter);
+            _endModal = CreatePanel("EndScreenModal", parent, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(660f, 350f), new Color(0.03f, 0.05f, 0.10f, 0.96f), NeonGreen);
+            _endTitleText = CreateText("EndTitle", _endModal.transform, new Vector2(20f, -20f), new Vector2(620f, 40f), 28, FontStyle.Bold, NeonGreen, TextAnchor.MiddleCenter);
+            _endRankText = CreateText("EndRank", _endModal.transform, new Vector2(20f, -72f), new Vector2(620f, 54f), 42, FontStyle.Bold, NeonCyan, TextAnchor.MiddleCenter);
+            _endStatsText = CreateText("EndStats", _endModal.transform, new Vector2(24f, -140f), new Vector2(612f, 100f), 17, FontStyle.Normal, TextLight, TextAnchor.MiddleCenter);
 
-            CreateButton("RetryBtn", _endModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(-115f, 26f), new Vector2(200f, 44f), "RETRY SECTOR", BgCard, TextLight, () => _levelManager?.RetrySector());
-            _nextSectorBtn = CreateButton("NextBtn", _endModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(115f, 26f), new Vector2(200f, 44f), "NEXT SECTOR", new Color(0.08f, 0.30f, 0.18f, 1f), NeonGreen, () => _levelManager?.NextSector());
+            CreateButton("MainMenuBtn", _endModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(-210f, 26f), new Vector2(180f, 44f), "MAIN MENU", BgCard, NeonCyan, () => _levelManager?.ReturnToMainMenu());
+            CreateButton("RetryBtn", _endModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 26f), new Vector2(180f, 44f), "RETRY SECTOR", BgCard, TextLight, () => _levelManager?.RetrySector());
+            _nextSectorBtn = CreateButton("NextBtn", _endModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(210f, 26f), new Vector2(180f, 44f), "NEXT SECTOR", new Color(0.08f, 0.30f, 0.18f, 1f), NeonGreen, () => _levelManager?.NextSector());
             _nextSectorBtnText = _nextSectorBtn.GetComponentInChildren<UnityEngine.UI.Text>();
             _endModal.SetActive(false);
         }

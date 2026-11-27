@@ -23,9 +23,11 @@ namespace GoapSandbox.VFX
         }
 
         private readonly List<ActiveShockwave> _shockwaves = new List<ActiveShockwave>();
+        private Bloom _bloom;
         private ChromaticAberration _chromatic;
         private float _chromaticPulse;
         private float _cameraTrauma;
+        private bool _cameraShakeEnabled = true;
         private Material _sharedVfxMaterial;
         private Volume _globalVolume;
         private VolumeProfile _volumeProfile;
@@ -78,13 +80,13 @@ namespace GoapSandbox.VFX
             tonemap.mode.overrideState = true;
             tonemap.mode.value = TonemappingMode.ACES;
 
-            Bloom bloom = _volumeProfile.Add<Bloom>(true);
-            bloom.threshold.overrideState = true;
-            bloom.threshold.value = 0.85f;
-            bloom.intensity.overrideState = true;
-            bloom.intensity.value = 1.15f;
-            bloom.scatter.overrideState = true;
-            bloom.scatter.value = 0.65f;
+            _bloom = _volumeProfile.Add<Bloom>(true);
+            _bloom.threshold.overrideState = true;
+            _bloom.threshold.value = 0.85f;
+            _bloom.intensity.overrideState = true;
+            _bloom.intensity.value = 1.15f;
+            _bloom.scatter.overrideState = true;
+            _bloom.scatter.value = 0.65f;
 
             Vignette vignette = _volumeProfile.Add<Vignette>(true);
             vignette.intensity.overrideState = true;
@@ -97,6 +99,17 @@ namespace GoapSandbox.VFX
             _chromatic.intensity.value = BaseChromatic;
         }
 
+        public void ApplySettings(int bloomPreset, bool cameraShakeEnabled)
+        {
+            _cameraShakeEnabled = cameraShakeEnabled;
+            if (!cameraShakeEnabled) _cameraTrauma = 0f;
+
+            if (_bloom != null)
+            {
+                _bloom.intensity.value = bloomPreset == 0 ? 0f : (bloomPreset == 2 ? 2.0f : 1.15f);
+            }
+        }
+
         public void TriggerChromaticPulse(float peakIntensity = 0.45f)
         {
             _chromaticPulse = Mathf.Max(_chromaticPulse, peakIntensity);
@@ -104,12 +117,13 @@ namespace GoapSandbox.VFX
 
         public void TriggerCameraShake(float trauma)
         {
+            if (!_cameraShakeEnabled) return;
             _cameraTrauma = Mathf.Clamp01(_cameraTrauma + trauma);
         }
 
         public Vector3 SampleCameraShakeOffset(float deltaTime)
         {
-            if (_cameraTrauma <= 0.001f) return Vector3.zero;
+            if (!_cameraShakeEnabled || _cameraTrauma <= 0.001f) return Vector3.zero;
 
             float shake = _cameraTrauma * _cameraTrauma * 0.45f;
             _cameraTrauma = Mathf.Max(0f, _cameraTrauma - deltaTime * 1.9f);

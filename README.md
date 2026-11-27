@@ -1,6 +1,6 @@
 # Unity GOAP AI Sandbox
 
-> **Goal-Oriented Action Planning (GOAP) from scratch in Unity 6 (C#)** — a 3-sector Cyberpunk stealth-tactical infiltration game & AI engineering sandbox featuring a custom A\* planner, runtime-baked NavMesh pathfinding, 3 distinct AI archetypes, Netrunner abilities, procedural SFX/URP Post-Processing, NUnit test coverage, and empirical planning benchmarks.
+> **Goal-Oriented Action Planning (GOAP) from scratch in Unity 6 (C#)** — a 4-sector Cyberpunk stealth-tactical infiltration game & AI engineering sandbox featuring a custom Binary Min-Heap A\* planner, runtime-baked NavMesh pathfinding, 3 distinct AI archetypes, Netrunner abilities, a live 3D-backdrop Main Menu, A\* Benchmark Lab, Codex, Pause/Settings, procedural SFX/ambient synth, URP Post-Processing, and NUnit test coverage.
 
 [![Engine](https://img.shields.io/badge/Unity-6.6%20(URP)-000000?style=flat&logo=unity)](https://unity.com/)
 [![Language](https://img.shields.io/badge/Language-C%23%209.0-239120?style=flat&logo=csharp)](https://learn.microsoft.com/en-us/dotnet/csharp/)
@@ -23,7 +23,8 @@
   - Squad radio alerts with visual shockwaves + fallen-ally discovery (`CheckForFallenAllies`).
 
 ### Cyberpunk Gameplay & Polish
-- **3 Progressive Sectors:** Hack all Orange Data Terminals (`E` for speed boost) to unlock the Green Extraction Zone, with escalating enemy compositions and choke points.
+- **Pre-Game Main Menu & Pause System (`NEON PROTOCOL`):** Live orbiting 3D Cyberpunk arena backdrop with patrolling guards, 4-sector briefing cards with persisted Best Rank/Score (`PlayerPrefs`), 3 Difficulty modes (`Scout`, `Operative`, `Netrunner`), Interactive A\* Benchmark Lab with live bar charts, Controls & AI Codex, and ESC Pause/Settings.
+- **4 Progressive Sectors:** Hack all Orange Data Terminals (`E` for speed boost) to unlock the Green Extraction Zone, escalating up to **Sector 04 // Omega Vault** with dual Scout Drones, Heavy Enforcers, and crossfire Security Turrets.
 - **Netrunner Toolkit:**
   - **Dash (`Left Shift`):** Burst evasion with cooldown.
   - **EMP Blast (`Q`):** Disables nearby guards, drones, and turrets for `4.5s`.
@@ -48,6 +49,7 @@
 | `Hold E` | Fast-hack Data Terminal / Hack Security Turret |
 | `Left Click` (arena) | Emit Acoustic Decoy Ping |
 | `Tab` | Toggle Live GOAP A\* Inspector |
+| `Esc` | Pause / Settings / Codex Menu |
 
 ---
 

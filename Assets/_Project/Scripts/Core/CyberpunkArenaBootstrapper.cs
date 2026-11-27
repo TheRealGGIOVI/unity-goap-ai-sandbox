@@ -23,12 +23,15 @@ namespace GoapSandbox.Core
         private RuntimeNavMeshBaker _navBaker;
         private LevelManager _levelManager;
         private CyberpunkHUDController _hud;
+        private CyberpunkMenuController _menu;
         private CyberpunkVFXManager _vfx;
         private Texture2D _gridTexture;
         private Transform _intruderTransform;
         private Camera _mainCam;
         private Vector3 _baseCameraPos = new Vector3(0f, 23f, -18f);
+        private Quaternion _baseCameraRot;
         private Vector3 _cameraCurrentOffset;
+        private float _orbitAngleDeg = 22f;
 
         private readonly List<Material> _cachedMaterials = new List<Material>();
         private Material _floorMat;
@@ -54,14 +57,19 @@ namespace GoapSandbox.Core
             gameObject.AddComponent<CyberpunkAudioSynth>();
             _vfx = gameObject.AddComponent<CyberpunkVFXManager>();
             _vfx.SetupPostProcessing(_mainCam);
+            _vfx.ApplySettings(GameSettings.BloomPreset, GameSettings.CameraShakeEnabled);
 
             _navBaker = gameObject.AddComponent<RuntimeNavMeshBaker>();
 
             _levelManager = gameObject.AddComponent<LevelManager>();
-            _levelManager.OnLoadSectorRequested += BuildSector;
+            _levelManager.OnLoadSectorRequested += StartPlayableSector;
+            _levelManager.OnReturnToMenuRequested += EnterMainMenuShowcase;
 
             _hud = gameObject.AddComponent<CyberpunkHUDController>();
-            BuildSector(1);
+            _menu = gameObject.AddComponent<CyberpunkMenuController>();
+            _menu.Initialize(_levelManager, _vfx);
+
+            EnterMainMenuShowcase();
         }
 
         private void OnDestroy()
@@ -79,6 +87,16 @@ namespace GoapSandbox.Core
         {
             if (_mainCam == null) return;
 
+            if (LevelManager.IsMenuShowcase)
+            {
+                _orbitAngleDeg += Time.unscaledDeltaTime * 7.5f;
+                float rad = _orbitAngleDeg * Mathf.Deg2Rad;
+                Vector3 orbitPos = new Vector3(Mathf.Sin(rad) * 22f, 17f, Mathf.Cos(rad) * 22f);
+                _mainCam.transform.position = Vector3.Lerp(_mainCam.transform.position, orbitPos, Time.unscaledDeltaTime * 3.5f);
+                _mainCam.transform.LookAt(new Vector3(0f, 0.5f, 0f));
+                return;
+            }
+
             Vector3 desiredOffset = Vector3.zero;
             if (_intruderTransform != null)
             {
@@ -90,7 +108,8 @@ namespace GoapSandbox.Core
 
             _cameraCurrentOffset = Vector3.Lerp(_cameraCurrentOffset, desiredOffset, Time.deltaTime * 5f);
             Vector3 shake = _vfx != null ? _vfx.SampleCameraShakeOffset(Time.deltaTime) : Vector3.zero;
-            _mainCam.transform.position = _baseCameraPos + _cameraCurrentOffset + shake;
+            _mainCam.transform.position = Vector3.Lerp(_mainCam.transform.position, _baseCameraPos + _cameraCurrentOffset + shake, Time.unscaledDeltaTime * 8f);
+            _mainCam.transform.rotation = Quaternion.Slerp(_mainCam.transform.rotation, _baseCameraRot, Time.unscaledDeltaTime * 8f);
         }
 
         private void InitSharedMaterials()
@@ -112,7 +131,22 @@ namespace GoapSandbox.Core
             _guardVisorMat = CreateMaterial(new Color(1f, 0.9f, 0.2f), 2.5f);
         }
 
-        private void BuildSector(int sector)
+        private void EnterMainMenuShowcase()
+        {
+            BuildSectorInternal(1, showcaseMode: true);
+            _levelManager.EnterMainMenuShowcase();
+            _hud.SetHudVisible(false);
+            _menu.ShowMainMenu();
+        }
+
+        private void StartPlayableSector(int sector)
+        {
+            _menu.HideAllMenus();
+            _hud.SetHudVisible(true);
+            BuildSectorInternal(sector, showcaseMode: false);
+        }
+
+        private void BuildSectorInternal(int sector, bool showcaseMode)
         {
             if (_levelRoot != null)
             {
@@ -150,6 +184,11 @@ namespace GoapSandbox.Core
 
             IntruderController intruder = CreateIntruder(new Vector3(0f, 1f, -12f));
             _intruderTransform = intruder.transform;
+            if (showcaseMode)
+            {
+                intruder.gameObject.SetActive(false);
+            }
+
             List<HackTerminal> terminals = BuildSectorTerminals(sector, intruder.transform);
             ExtractionZone extraction = CreateExtractionZone(new Vector3(0f, 0.08f, -12f), intruder.transform);
 
@@ -159,8 +198,11 @@ namespace GoapSandbox.Core
 
             intruder.SetSectorEntities(agents, turrets);
 
-            _levelManager.BeginSector(sector, terminals, extraction, intruder, agents, turrets);
-            _hud.Initialize(agents, intruder, _levelManager, terminals, turrets);
+            if (!showcaseMode)
+            {
+                _levelManager.BeginSector(sector, terminals, extraction, intruder, agents, turrets);
+                _hud.Initialize(agents, intruder, _levelManager, terminals, turrets);
+            }
         }
 
         private void SetupCamera()
@@ -170,6 +212,7 @@ namespace GoapSandbox.Core
 
             _mainCam.transform.position = _baseCameraPos;
             _mainCam.transform.LookAt(new Vector3(0f, 0f, 0.5f));
+            _baseCameraRot = _mainCam.transform.rotation;
             _mainCam.backgroundColor = new Color(0.02f, 0.03f, 0.07f);
         }
 
@@ -212,6 +255,16 @@ namespace GoapSandbox.Core
                 obstacles.Add(choke);
                 coverBlocks.Add(choke);
             }
+
+            if (sector >= 4)
+            {
+                Transform vaultWest = CreateNeonBlock("Cover_VaultWest", navRoot, new Vector3(-9.5f, 1.1f, 3.5f), new Vector3(2.4f, 2.2f, 1.4f), _coverMat, _cyanTrimMat);
+                Transform vaultEast = CreateNeonBlock("Cover_VaultEast", navRoot, new Vector3(9.5f, 1.1f, 3.5f), new Vector3(2.4f, 2.2f, 1.4f), _coverMat, _cyanTrimMat);
+                obstacles.Add(vaultWest);
+                obstacles.Add(vaultEast);
+                coverBlocks.Add(vaultWest);
+                coverBlocks.Add(vaultEast);
+            }
         }
 
         private List<HackTerminal> BuildSectorTerminals(int sector, Transform intruder)
@@ -225,6 +278,10 @@ namespace GoapSandbox.Core
             if (sector >= 2)
             {
                 coords.Add(new Vector3(0f, 0.75f, 7.5f));
+            }
+            if (sector >= 4)
+            {
+                coords.Add(new Vector3(0f, 0.75f, -3.5f));
             }
 
             var list = new List<HackTerminal>(coords.Count);
@@ -281,11 +338,19 @@ namespace GoapSandbox.Core
                 agents.Add(CreateAgent("SEC-UNIT-02", AgentArchetype.StandardGuard, new Vector3(8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
                 agents.Add(CreateAgent("SCOUT-DRONE-01", AgentArchetype.DroneScout, new Vector3(0f, 1f, 9f), target, ammo, shield, med, covers, waypoints));
             }
-            else
+            else if (sector == 3)
             {
                 agents.Add(CreateAgent("SEC-UNIT-01", AgentArchetype.StandardGuard, new Vector3(-8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
                 agents.Add(CreateAgent("SEC-UNIT-02", AgentArchetype.StandardGuard, new Vector3(8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
                 agents.Add(CreateAgent("SCOUT-DRONE-01", AgentArchetype.DroneScout, new Vector3(0f, 1f, 9f), target, ammo, shield, med, covers, waypoints));
+                agents.Add(CreateAgent("HEAVY-ENF-01", AgentArchetype.HeavyEnforcer, new Vector3(0f, 1f, 4f), target, ammo, shield, med, covers, waypoints));
+            }
+            else
+            {
+                agents.Add(CreateAgent("SEC-UNIT-01", AgentArchetype.StandardGuard, new Vector3(-8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
+                agents.Add(CreateAgent("SEC-UNIT-02", AgentArchetype.StandardGuard, new Vector3(8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
+                agents.Add(CreateAgent("SCOUT-DRONE-01", AgentArchetype.DroneScout, new Vector3(-5f, 1f, 9f), target, ammo, shield, med, covers, waypoints));
+                agents.Add(CreateAgent("SCOUT-DRONE-02", AgentArchetype.DroneScout, new Vector3(5f, 1f, 9f), target, ammo, shield, med, covers, waypoints));
                 agents.Add(CreateAgent("HEAVY-ENF-01", AgentArchetype.HeavyEnforcer, new Vector3(0f, 1f, 4f), target, ammo, shield, med, covers, waypoints));
             }
 

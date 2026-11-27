@@ -146,12 +146,17 @@ namespace GoapSandbox.Agents
                     break;
             }
 
+            float dmgMult = GameSettings.GetEnemyDamageMultiplier();
+            float spdMult = GameSettings.GetEnemySpeedMultiplier();
+            float grace = GameSettings.GetSightGraceSeconds();
+
             Health = maxHealth;
             Shield = maxShield;
             Ammo = maxAmmo;
+            damagePerShot *= dmgMult;
 
-            _sensors.ConfigureVision(visionDist, visionAngle, 0.35f);
-            _motor.Configure(speed, baseOffset, transform.position);
+            _sensors.ConfigureVision(visionDist, visionAngle, grace);
+            _motor.Configure(speed * spdMult, baseOffset, transform.position);
         }
 
         private void Awake()
@@ -199,6 +204,16 @@ namespace GoapSandbox.Agents
                 {
                     _laserBeam.enabled = false;
                 }
+            }
+
+            if (LevelManager.IsMenuShowcase)
+            {
+                if (_droneRing != null)
+                {
+                    _droneRing.Rotate(Vector3.up, 180f * dt, Space.Self);
+                }
+                TickCurrentAction(dt);
+                return;
             }
 
             if (!LevelManager.IsMatchActive)

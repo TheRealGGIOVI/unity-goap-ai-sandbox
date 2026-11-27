@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using GoapSandbox.Agents;
 using GoapSandbox.Audio;
+using GoapSandbox.Core;
 using GoapSandbox.VFX;
 using UnityEngine;
 
@@ -9,22 +10,25 @@ namespace GoapSandbox.Gameplay
 {
     public enum MatchState
     {
+        MainMenu,
         Playing,
+        Paused,
         Victory,
         GameOver
     }
 
     /// <summary>
-    /// Coordinates sector objectives, stealth telemetry (time, detections, takedowns, hacked turrets),
-    /// S/A/B/C rank calculation, and sector progression.
+    /// Coordinates sector objectives, match/pause/menu states, stealth telemetry,
+    /// S/A/B/C rank calculation, and 4-sector campaign progression.
     /// </summary>
     public sealed class LevelManager : MonoBehaviour
     {
         public static bool IsMatchActive { get; private set; }
+        public static bool IsMenuShowcase { get; private set; }
 
         public int CurrentSector { get; private set; } = 1;
-        public int MaxSectors => 3;
-        public MatchState State { get; private set; } = MatchState.Playing;
+        public int MaxSectors => 4;
+        public MatchState State { get; private set; } = MatchState.MainMenu;
         public int HackedCount { get; private set; }
         public int TotalTerminals => _terminals.Count;
         public bool ExtractionUnlocked => _extraction != null && _extraction.IsUnlocked;
@@ -38,12 +42,29 @@ namespace GoapSandbox.Gameplay
         public string FinalRank { get; private set; } = "A";
 
         public event Action<int> OnLoadSectorRequested;
+        public event Action OnReturnToMenuRequested;
+        public event Action<MatchState> OnStateChanged;
 
         private readonly List<HackTerminal> _terminals = new List<HackTerminal>();
         private readonly List<TacticalGoapAgent> _agents = new List<TacticalGoapAgent>();
         private readonly List<SecurityTurret> _turrets = new List<SecurityTurret>();
         private ExtractionZone _extraction;
         private IntruderController _intruder;
+
+        public void EnterMainMenuShowcase()
+        {
+            UnsubscribeAll();
+            _terminals.Clear();
+            _agents.Clear();
+            _turrets.Clear();
+            _extraction = null;
+            _intruder = null;
+
+            State = MatchState.MainMenu;
+            IsMatchActive = false;
+            IsMenuShowcase = true;
+            OnStateChanged?.Invoke(State);
+        }
 
         public void BeginSector(
             int sectorNumber,
@@ -58,6 +79,7 @@ namespace GoapSandbox.Gameplay
             CurrentSector = sectorNumber;
             State = MatchState.Playing;
             IsMatchActive = true;
+            IsMenuShowcase = false;
             HackedCount = 0;
             ElapsedTime = 0f;
             TimesDetected = 0;
@@ -103,6 +125,8 @@ namespace GoapSandbox.Gameplay
                 _intruder.OnDamageTaken += HandleDamageTaken;
                 _intruder.OnTakedownPerformed += HandleTakedown;
             }
+
+            OnStateChanged?.Invoke(State);
         }
 
         private void Update()
@@ -116,8 +140,11 @@ namespace GoapSandbox.Gameplay
         private void OnDestroy()
         {
             IsMatchActive = false;
+            IsMenuShowcase = false;
             UnsubscribeAll();
         }
+
+        public void StartSector(int sector) => OnLoadSectorRequested?.Invoke(Mathf.Clamp(sector, 1, MaxSectors));
 
         public void RetrySector() => OnLoadSectorRequested?.Invoke(CurrentSector);
 
@@ -125,6 +152,27 @@ namespace GoapSandbox.Gameplay
         {
             int next = CurrentSector < MaxSectors ? CurrentSector + 1 : 1;
             OnLoadSectorRequested?.Invoke(next);
+        }
+
+        public void PauseGame()
+        {
+            if (State != MatchState.Playing) return;
+            State = MatchState.Paused;
+            IsMatchActive = false;
+            OnStateChanged?.Invoke(State);
+        }
+
+        public void ResumeGame()
+        {
+            if (State != MatchState.Paused) return;
+            State = MatchState.Playing;
+            IsMatchActive = true;
+            OnStateChanged?.Invoke(State);
+        }
+
+        public void ReturnToMainMenu()
+        {
+            OnReturnToMenuRequested?.Invoke();
         }
 
         private void HandleTerminalHacked(HackTerminal terminal)
@@ -164,7 +212,9 @@ namespace GoapSandbox.Gameplay
             State = MatchState.Victory;
             IsMatchActive = false;
             ComputeScoreAndRank();
+            GameSettings.RecordSectorResult(CurrentSector, FinalScore, FinalRank);
             CyberpunkAudioSynth.Instance?.PlayVictory();
+            OnStateChanged?.Invoke(State);
         }
 
         private void HandleIntruderDefeated()
@@ -174,6 +224,7 @@ namespace GoapSandbox.Gameplay
             IsMatchActive = false;
             ComputeScoreAndRank();
             CyberpunkAudioSynth.Instance?.PlayDefeat();
+            OnStateChanged?.Invoke(State);
         }
 
         private void ComputeScoreAndRank()
