@@ -5,20 +5,29 @@ using GoapSandbox.DebugTools;
 using GoapSandbox.Gameplay;
 using GoapSandbox.UI;
 using GoapSandbox.VFX;
+using GoapSandbox.Visuals;
 using UnityEngine;
 using UnityEngine.AI;
 
 namespace GoapSandbox.Core
 {
     /// <summary>
-    /// Procedurally builds a 3-sector Cyberpunk Tactical Arena with runtime-baked NavMesh,
-    /// URP Post-Processing, procedural SFX, hackable turrets, and distinct GOAP archetypes.
+    /// Procedurally builds a 4-sector Cyberpunk Tactical Arena with runtime-baked NavMesh,
+    /// custom URP HLSL shaders, multi-part stylized Cyber-Rigs, laser doors, and GOAP archetypes.
     /// </summary>
     public sealed class CyberpunkArenaBootstrapper : MonoBehaviour
     {
         [SerializeField] private int agentCount = 2;
 
+        [Header("Optional Custom 3D Model Prefabs")]
+        [SerializeField] private GameObject intruderPrefab = null;
+        [SerializeField] private GameObject guardPrefab = null;
+        [SerializeField] private GameObject dronePrefab = null;
+        [SerializeField] private GameObject heavyPrefab = null;
+
         private Shader _urpLit;
+        private Shader _gridShader;
+        private Shader _holoShader;
         private GameObject _levelRoot;
         private RuntimeNavMeshBaker _navBaker;
         private LevelManager _levelManager;
@@ -44,11 +53,23 @@ namespace GoapSandbox.Core
         private Material _droneRingMat;
         private Material _heavyVisorMat;
         private Material _guardVisorMat;
+        private Material _doorPylonMat;
+        private Material _holoCyanMat;
+        private Material _holoGreenMat;
+        private Material _intruderBodyMat;
+        private Material _intruderAccentMat;
+        private Material _intruderVisorMat;
+        private Material _guardBodyMat;
+        private Material _guardArmorMat;
+        private Material _heavyBodyMat;
+        private Material _heavyDarkMat;
 
         private void Awake()
         {
             Application.targetFrameRate = -1;
             _urpLit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            _gridShader = Resources.Load<Shader>("Shaders/CyberpunkGridFloor");
+            _holoShader = Resources.Load<Shader>("Shaders/CyberpunkHologram");
             _gridTexture = CreateCyberpunkGridTexture();
             InitSharedMaterials();
 
@@ -114,11 +135,25 @@ namespace GoapSandbox.Core
 
         private void InitSharedMaterials()
         {
-            _floorMat = new Material(_urpLit);
-            _floorMat.mainTexture = _gridTexture;
-            _floorMat.mainTextureScale = new Vector2(15f, 15f);
-            _floorMat.color = Color.white;
-            _cachedMaterials.Add(_floorMat);
+            if (_gridShader != null)
+            {
+                _floorMat = new Material(_gridShader);
+                _floorMat.SetColor("_BgColor", new Color(0.03f, 0.045f, 0.085f, 1f));
+                _floorMat.SetColor("_MinorGridColor", new Color(0.05f, 0.22f, 0.36f, 1f));
+                _floorMat.SetColor("_MajorGridColor", new Color(0.08f, 0.72f, 0.94f, 1f));
+                _floorMat.SetColor("_PulseColor", new Color(0.95f, 0.16f, 0.55f, 1f));
+                _floorMat.SetFloat("_GridScale", 0.5f);
+                _floorMat.SetFloat("_PulseSpeed", 1.25f);
+                _cachedMaterials.Add(_floorMat);
+            }
+            else
+            {
+                _floorMat = new Material(_urpLit);
+                _floorMat.mainTexture = _gridTexture;
+                _floorMat.mainTextureScale = new Vector2(15f, 15f);
+                _floorMat.color = Color.white;
+                _cachedMaterials.Add(_floorMat);
+            }
 
             _wallMat = CreateMaterial(new Color(0.09f, 0.11f, 0.17f));
             _wallTrimMat = CreateMaterial(new Color(0.2f, 0.45f, 0.9f), 2.0f);
@@ -129,6 +164,17 @@ namespace GoapSandbox.Core
             _droneRingMat = CreateMaterial(new Color(0.15f, 0.9f, 1f), 2.0f);
             _heavyVisorMat = CreateMaterial(new Color(1f, 0.2f, 0.32f), 2.8f);
             _guardVisorMat = CreateMaterial(new Color(1f, 0.9f, 0.2f), 2.5f);
+            _doorPylonMat = CreateMaterial(new Color(0.11f, 0.14f, 0.22f), 0.35f);
+            _holoCyanMat = CreateHologramMaterial(new Color(0.05f, 0.90f, 1.0f, 1f), 0.45f);
+            _holoGreenMat = CreateHologramMaterial(new Color(0.15f, 1.0f, 0.55f, 1f), 0.55f);
+
+            _intruderBodyMat = CreateMaterial(new Color(0.08f, 0.14f, 0.24f));
+            _intruderAccentMat = CreateMaterial(new Color(0.05f, 0.85f, 0.98f), 1.6f);
+            _intruderVisorMat = CreateMaterial(new Color(0.95f, 0.25f, 0.65f), 2.4f);
+            _guardBodyMat = CreateMaterial(new Color(0.07f, 0.30f, 0.44f), 0.4f);
+            _guardArmorMat = CreateMaterial(new Color(0.05f, 0.82f, 0.95f), 1.35f);
+            _heavyBodyMat = CreateMaterial(new Color(0.18f, 0.20f, 0.28f), 0.45f);
+            _heavyDarkMat = CreateMaterial(new Color(0.10f, 0.11f, 0.16f));
         }
 
         private void EnterMainMenuShowcase()
@@ -173,11 +219,8 @@ namespace GoapSandbox.Core
             obstacles.Add(shieldStation);
             obstacles.Add(medStation);
 
-            Transform centerCover = CreateNeonBlock("TacticalCover_Center", navRoot.transform, new Vector3(0f, 1.1f, 2f), new Vector3(4.2f, 2.2f, 1.2f), _coverMat, _cyanTrimMat);
-            obstacles.Add(centerCover);
-            coverBlocks.Add(centerCover);
-
-            BuildSectorObstacles(sector, navRoot.transform, obstacles, coverBlocks);
+            SectorBlueprint blueprint = SectorLayouts.GetSector(sector);
+            BuildLayoutObstacles(blueprint, navRoot.transform, obstacles, coverBlocks);
 
             // Bake runtime NavMesh BEFORE spawning NavMeshAgents
             _navBaker.Bake(navRoot.transform, obstacles);
@@ -189,19 +232,20 @@ namespace GoapSandbox.Core
                 intruder.gameObject.SetActive(false);
             }
 
-            List<HackTerminal> terminals = BuildSectorTerminals(sector, intruder.transform);
+            List<LaserSecurityDoor> doors = SpawnLayoutDoors(blueprint, intruder.transform);
+            List<HackTerminal> terminals = BuildLayoutTerminals(blueprint, intruder.transform);
             ExtractionZone extraction = CreateExtractionZone(new Vector3(0f, 0.08f, -12f), intruder.transform);
 
-            List<Transform> waypoints = CreatePatrolWaypoints(sector);
-            List<TacticalGoapAgent> agents = SpawnSectorAgents(sector, intruder.transform, ammoStation, shieldStation, medStation, coverBlocks, waypoints);
-            List<SecurityTurret> turrets = SpawnSectorTurrets(sector, intruder.transform, agents);
+            List<Transform> waypoints = CreateLayoutWaypoints(blueprint);
+            List<TacticalGoapAgent> agents = SpawnLayoutAgents(blueprint, intruder.transform, ammoStation, shieldStation, medStation, coverBlocks, waypoints);
+            List<SecurityTurret> turrets = SpawnLayoutTurrets(blueprint, intruder.transform, agents);
 
-            intruder.SetSectorEntities(agents, turrets);
+            intruder.SetSectorEntities(agents, turrets, doors);
 
             if (!showcaseMode)
             {
                 _levelManager.BeginSector(sector, terminals, extraction, intruder, agents, turrets);
-                _hud.Initialize(agents, intruder, _levelManager, terminals, turrets);
+                _hud.Initialize(agents, intruder, _levelManager, terminals, turrets, doors);
             }
         }
 
@@ -214,6 +258,11 @@ namespace GoapSandbox.Core
             _mainCam.transform.LookAt(new Vector3(0f, 0f, 0.5f));
             _baseCameraRot = _mainCam.transform.rotation;
             _mainCam.backgroundColor = new Color(0.02f, 0.03f, 0.07f);
+
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.ExponentialSquared;
+            RenderSettings.fogColor = new Color(0.02f, 0.03f, 0.07f, 1f);
+            RenderSettings.fogDensity = 0.011f;
         }
 
         private void BuildArenaFloorAndWalls(Transform navRoot, List<Transform> obstacles)
@@ -230,68 +279,57 @@ namespace GoapSandbox.Core
             obstacles.Add(CreateNeonBlock("Wall_West", navRoot, new Vector3(-14.5f, 1f, 0f), new Vector3(1f, 2f, 30f), _wallMat, _wallTrimMat));
         }
 
-        private void BuildSectorObstacles(int sector, Transform navRoot, List<Transform> obstacles, List<Transform> coverBlocks)
+        private void BuildLayoutObstacles(SectorBlueprint bp, Transform navRoot, List<Transform> obstacles, List<Transform> coverBlocks)
         {
-            Transform left = CreateNeonBlock("Cover_Left", navRoot, new Vector3(-6.5f, 1.1f, -2.5f), new Vector3(1.5f, 2.2f, 5f), _coverMat, _cyanTrimMat);
-            Transform right = CreateNeonBlock("Cover_Right", navRoot, new Vector3(6.5f, 1.1f, -2.5f), new Vector3(1.5f, 2.2f, 5f), _coverMat, _cyanTrimMat);
-            obstacles.Add(left);
-            obstacles.Add(right);
-            coverBlocks.Add(left);
-            coverBlocks.Add(right);
-
-            if (sector >= 2)
+            for (int i = 0; i < bp.Walls.Count; i++)
             {
-                Transform midLeft = CreateNeonBlock("Cover_MidLeft", navRoot, new Vector3(-4.5f, 1.1f, 5.5f), new Vector3(3.5f, 2.2f, 1.2f), _coverMat, _magentaTrimMat);
-                Transform midRight = CreateNeonBlock("Cover_MidRight", navRoot, new Vector3(4.5f, 1.1f, 5.5f), new Vector3(3.5f, 2.2f, 1.2f), _coverMat, _magentaTrimMat);
-                obstacles.Add(midLeft);
-                obstacles.Add(midRight);
-                coverBlocks.Add(midLeft);
-                coverBlocks.Add(midRight);
-            }
-
-            if (sector >= 3)
-            {
-                Transform choke = CreateNeonBlock("Cover_ChokeSouth", navRoot, new Vector3(0f, 1.1f, -6.5f), new Vector3(5f, 2.2f, 1.2f), _coverMat, _magentaTrimMat);
-                obstacles.Add(choke);
-                coverBlocks.Add(choke);
-            }
-
-            if (sector >= 4)
-            {
-                Transform vaultWest = CreateNeonBlock("Cover_VaultWest", navRoot, new Vector3(-9.5f, 1.1f, 3.5f), new Vector3(2.4f, 2.2f, 1.4f), _coverMat, _cyanTrimMat);
-                Transform vaultEast = CreateNeonBlock("Cover_VaultEast", navRoot, new Vector3(9.5f, 1.1f, 3.5f), new Vector3(2.4f, 2.2f, 1.4f), _coverMat, _cyanTrimMat);
-                obstacles.Add(vaultWest);
-                obstacles.Add(vaultEast);
-                coverBlocks.Add(vaultWest);
-                coverBlocks.Add(vaultEast);
+                WallDef w = bp.Walls[i];
+                Material trim = w.IsMagenta ? _magentaTrimMat : _cyanTrimMat;
+                Transform block = CreateNeonBlock(w.Name, navRoot, w.Position, w.Scale, _coverMat, trim);
+                obstacles.Add(block);
+                if (w.IsCoverBlock)
+                {
+                    coverBlocks.Add(block);
+                }
             }
         }
 
-        private List<HackTerminal> BuildSectorTerminals(int sector, Transform intruder)
+        private List<LaserSecurityDoor> SpawnLayoutDoors(SectorBlueprint bp, Transform intruder)
         {
-            var coords = new List<Vector3>
+            var doors = new List<LaserSecurityDoor>(bp.Doors.Count);
+            for (int i = 0; i < bp.Doors.Count; i++)
             {
-                new Vector3(-10f, 0.75f, 0f),
-                new Vector3(10f, 0.75f, 0f)
-            };
+                DoorDef d = bp.Doors[i];
+                GameObject obj = new GameObject($"LaserSecurityDoor_{i + 1}");
+                obj.transform.SetParent(_levelRoot.transform, false);
+                obj.transform.position = d.Position;
+                obj.transform.rotation = Quaternion.Euler(0f, d.Yaw, 0f);
 
-            if (sector >= 2)
-            {
-                coords.Add(new Vector3(0f, 0.75f, 7.5f));
+                LaserSecurityDoor door = obj.AddComponent<LaserSecurityDoor>();
+                door.Initialize(intruder, d.Width, _doorPylonMat);
+                doors.Add(door);
             }
-            if (sector >= 4)
-            {
-                coords.Add(new Vector3(0f, 0.75f, -3.5f));
-            }
+            return doors;
+        }
 
-            var list = new List<HackTerminal>(coords.Count);
-            for (int i = 0; i < coords.Count; i++)
+        private List<HackTerminal> BuildLayoutTerminals(SectorBlueprint bp, Transform intruder)
+        {
+            var list = new List<HackTerminal>(bp.TerminalPositions.Count);
+            for (int i = 0; i < bp.TerminalPositions.Count; i++)
             {
                 GameObject obj = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
                 obj.name = $"HackTerminal_{i + 1}";
                 obj.transform.SetParent(_levelRoot.transform, false);
-                obj.transform.position = coords[i];
+                obj.transform.position = bp.TerminalPositions[i];
                 obj.transform.localScale = new Vector3(1.1f, 0.75f, 1.1f);
+
+                GameObject holoHalo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                holoHalo.name = "HoloHalo";
+                holoHalo.transform.SetParent(_levelRoot.transform, false);
+                holoHalo.transform.position = bp.TerminalPositions[i] + new Vector3(0f, 0.45f, 0f);
+                holoHalo.transform.localScale = new Vector3(1.65f, 0.04f, 1.65f);
+                Destroy(holoHalo.GetComponent<Collider>());
+                holoHalo.GetComponent<Renderer>().sharedMaterial = _holoCyanMat;
 
                 HackTerminal terminal = obj.AddComponent<HackTerminal>();
                 terminal.Initialize(intruder);
@@ -309,13 +347,21 @@ namespace GoapSandbox.Core
             pad.transform.localScale = new Vector3(2.8f, 0.06f, 2.8f);
             Destroy(pad.GetComponent<Collider>());
 
+            GameObject holoBeacon = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            holoBeacon.name = "ExtractionHoloRing";
+            holoBeacon.transform.SetParent(_levelRoot.transform, false);
+            holoBeacon.transform.position = pos + new Vector3(0f, 0.14f, 0f);
+            holoBeacon.transform.localScale = new Vector3(3.15f, 0.10f, 3.15f);
+            Destroy(holoBeacon.GetComponent<Collider>());
+            holoBeacon.GetComponent<Renderer>().sharedMaterial = _holoGreenMat;
+
             ExtractionZone zone = pad.AddComponent<ExtractionZone>();
             zone.Initialize(intruder);
             return zone;
         }
 
-        private List<TacticalGoapAgent> SpawnSectorAgents(
-            int sector,
+        private List<TacticalGoapAgent> SpawnLayoutAgents(
+            SectorBlueprint bp,
             Transform target,
             Transform ammo,
             Transform shield,
@@ -323,63 +369,34 @@ namespace GoapSandbox.Core
             List<Transform> covers,
             List<Transform> waypoints)
         {
-            var agents = new List<TacticalGoapAgent>();
+            var agents = new List<TacticalGoapAgent>(bp.Agents.Count);
+            for (int i = 0; i < bp.Agents.Count; i++)
+            {
+                AgentSpawnDef def = bp.Agents[i];
+                agents.Add(CreateAgent(def.Id, def.Archetype, def.Position, target, ammo, shield, med, covers, waypoints));
+            }
 
-            if (sector == 1)
+            if (bp.SectorNumber == 1 && agentCount > bp.Agents.Count)
             {
-                int guardCount = Mathf.Max(2, agentCount);
-                agents.Add(CreateAgent("SEC-UNIT-01", AgentArchetype.StandardGuard, new Vector3(-8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
-                if (guardCount >= 2)
-                    agents.Add(CreateAgent("SEC-UNIT-02", AgentArchetype.StandardGuard, new Vector3(8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
-            }
-            else if (sector == 2)
-            {
-                agents.Add(CreateAgent("SEC-UNIT-01", AgentArchetype.StandardGuard, new Vector3(-8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
-                agents.Add(CreateAgent("SEC-UNIT-02", AgentArchetype.StandardGuard, new Vector3(8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
-                agents.Add(CreateAgent("SCOUT-DRONE-01", AgentArchetype.DroneScout, new Vector3(0f, 1f, 9f), target, ammo, shield, med, covers, waypoints));
-            }
-            else if (sector == 3)
-            {
-                agents.Add(CreateAgent("SEC-UNIT-01", AgentArchetype.StandardGuard, new Vector3(-8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
-                agents.Add(CreateAgent("SEC-UNIT-02", AgentArchetype.StandardGuard, new Vector3(8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
-                agents.Add(CreateAgent("SCOUT-DRONE-01", AgentArchetype.DroneScout, new Vector3(0f, 1f, 9f), target, ammo, shield, med, covers, waypoints));
-                agents.Add(CreateAgent("HEAVY-ENF-01", AgentArchetype.HeavyEnforcer, new Vector3(0f, 1f, 4f), target, ammo, shield, med, covers, waypoints));
-            }
-            else
-            {
-                agents.Add(CreateAgent("SEC-UNIT-01", AgentArchetype.StandardGuard, new Vector3(-8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
-                agents.Add(CreateAgent("SEC-UNIT-02", AgentArchetype.StandardGuard, new Vector3(8f, 1f, 8f), target, ammo, shield, med, covers, waypoints));
-                agents.Add(CreateAgent("SCOUT-DRONE-01", AgentArchetype.DroneScout, new Vector3(-5f, 1f, 9f), target, ammo, shield, med, covers, waypoints));
-                agents.Add(CreateAgent("SCOUT-DRONE-02", AgentArchetype.DroneScout, new Vector3(5f, 1f, 9f), target, ammo, shield, med, covers, waypoints));
-                agents.Add(CreateAgent("HEAVY-ENF-01", AgentArchetype.HeavyEnforcer, new Vector3(0f, 1f, 4f), target, ammo, shield, med, covers, waypoints));
+                for (int i = bp.Agents.Count; i < agentCount; i++)
+                {
+                    float x = (i % 2 == 0) ? -4f : 4f;
+                    agents.Add(CreateAgent($"SEC-UNIT-0{i + 1}", AgentArchetype.StandardGuard, new Vector3(x, 1f, 8.2f), target, ammo, shield, med, covers, waypoints));
+                }
             }
 
             return agents;
         }
 
-        private List<SecurityTurret> SpawnSectorTurrets(int sector, Transform intruder, List<TacticalGoapAgent> agents)
+        private List<SecurityTurret> SpawnLayoutTurrets(SectorBlueprint bp, Transform intruder, List<TacticalGoapAgent> agents)
         {
-            var turrets = new List<SecurityTurret>();
-
-            var positions = new List<(Vector3 pos, float yaw)>
+            var turrets = new List<SecurityTurret>(bp.Turrets.Count);
+            for (int i = 0; i < bp.Turrets.Count; i++)
             {
-                (new Vector3(-3.5f, 0f, 7.5f), 180f)
-            };
-
-            if (sector >= 2)
-            {
-                positions.Add((new Vector3(10.5f, 0f, -6.5f), 225f));
-            }
-            if (sector >= 3)
-            {
-                positions.Add((new Vector3(-10.5f, 0f, -6.5f), 135f));
-            }
-
-            for (int i = 0; i < positions.Count; i++)
-            {
+                TurretDef def = bp.Turrets[i];
                 GameObject root = new GameObject($"SecurityTurret_{i + 1}");
                 root.transform.SetParent(_levelRoot.transform, false);
-                root.transform.position = positions[i].pos;
+                root.transform.position = def.Position;
 
                 GameObject basePedestal = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
                 basePedestal.name = "Pedestal";
@@ -402,7 +419,7 @@ namespace GoapSandbox.Core
                 Destroy(head.GetComponent<Collider>());
 
                 SecurityTurret turret = root.AddComponent<SecurityTurret>();
-                turret.Initialize(head.transform, intruder, agents, positions[i].yaw);
+                turret.Initialize(head.transform, intruder, agents, def.Yaw);
                 turrets.Add(turret);
             }
 
@@ -450,27 +467,14 @@ namespace GoapSandbox.Core
             return obj.transform;
         }
 
-        private List<Transform> CreatePatrolWaypoints(int sector)
+        private List<Transform> CreateLayoutWaypoints(SectorBlueprint bp)
         {
-            var coords = new List<Vector3>
-            {
-                new Vector3(-9.5f, 0f, 7f),
-                new Vector3(9.5f, 0f, 7f),
-                new Vector3(9.5f, 0f, -6f),
-                new Vector3(-9.5f, 0f, -6f)
-            };
-
-            if (sector >= 2)
-            {
-                coords.Insert(2, new Vector3(0f, 0f, 0f));
-            }
-
-            var list = new List<Transform>(coords.Count);
-            for (int i = 0; i < coords.Count; i++)
+            var list = new List<Transform>(bp.PatrolWaypoints.Count);
+            for (int i = 0; i < bp.PatrolWaypoints.Count; i++)
             {
                 Transform wp = new GameObject($"Waypoint_{i + 1}").transform;
                 wp.SetParent(_levelRoot.transform, false);
-                wp.position = coords[i];
+                wp.position = bp.PatrolWaypoints[i];
                 list.Add(wp);
             }
             return list;
@@ -478,13 +482,28 @@ namespace GoapSandbox.Core
 
         private IntruderController CreateIntruder(Vector3 spawnPos)
         {
-            GameObject obj = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-            obj.name = "CyberIntruder";
+            GameObject obj = new GameObject("CyberIntruder");
             obj.transform.SetParent(_levelRoot.transform, false);
             obj.transform.position = spawnPos;
 
+            CapsuleCollider col = obj.AddComponent<CapsuleCollider>();
+            col.radius = 0.42f;
+            col.height = 1.8f;
+
+            Renderer[] cloakRenderers;
+            if (intruderPrefab != null)
+            {
+                GameObject custom = Instantiate(intruderPrefab, obj.transform, false);
+                cloakRenderers = custom.GetComponentsInChildren<Renderer>();
+            }
+            else
+            {
+                CyberCharacterBuilder.BuildIntruderVisual(obj.transform, _intruderBodyMat, _intruderAccentMat, _intruderVisorMat, out cloakRenderers);
+            }
+
             IntruderController controller = obj.AddComponent<IntruderController>();
             controller.AutoWander = false;
+            controller.SetVisualRenderers(cloakRenderers);
             return controller;
         }
 
@@ -499,56 +518,72 @@ namespace GoapSandbox.Core
             List<Transform> covers,
             List<Transform> waypoints)
         {
-            GameObject obj;
-            if (archetype == AgentArchetype.DroneScout)
-            {
-                obj = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-                obj.transform.localScale = new Vector3(0.9f, 0.55f, 0.9f);
-                obj.GetComponent<Renderer>().material = CreateMaterial(new Color(1f, 0.72f, 0.12f), emissionIntensity: 2.0f);
-
-                GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                ring.name = "DroneRing";
-                ring.transform.SetParent(obj.transform, false);
-                ring.transform.localScale = new Vector3(1.45f, 0.08f, 1.45f);
-                Destroy(ring.GetComponent<Collider>());
-                ring.GetComponent<Renderer>().sharedMaterial = _droneRingMat;
-            }
-            else if (archetype == AgentArchetype.HeavyEnforcer)
-            {
-                obj = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-                obj.transform.localScale = new Vector3(1.25f, 1.15f, 1.25f);
-                obj.GetComponent<Renderer>().material = CreateMaterial(new Color(0.22f, 0.25f, 0.36f), emissionIntensity: 0.9f);
-
-                GameObject visor = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                visor.name = "Visor";
-                visor.transform.SetParent(obj.transform, false);
-                visor.transform.localPosition = new Vector3(0f, 0.35f, 0.42f);
-                visor.transform.localScale = new Vector3(0.7f, 0.2f, 0.25f);
-                Destroy(visor.GetComponent<Collider>());
-                visor.GetComponent<Renderer>().sharedMaterial = _heavyVisorMat;
-            }
-            else
-            {
-                obj = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-                obj.GetComponent<Renderer>().material = CreateMaterial(new Color(0.05f, 0.85f, 0.95f), emissionIntensity: 1.4f);
-
-                GameObject visor = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                visor.name = "Visor";
-                visor.transform.SetParent(obj.transform, false);
-                visor.transform.localPosition = new Vector3(0f, 0.35f, 0.4f);
-                visor.transform.localScale = new Vector3(0.6f, 0.18f, 0.25f);
-                Destroy(visor.GetComponent<Collider>());
-                visor.GetComponent<Renderer>().sharedMaterial = _guardVisorMat;
-            }
-
-            obj.name = id;
+            GameObject obj = new GameObject(id);
             obj.transform.SetParent(_levelRoot.transform, false);
             obj.transform.position = pos;
 
+            CapsuleCollider col = obj.AddComponent<CapsuleCollider>();
+            Transform muzzlePoint = null;
+
+            if (archetype == AgentArchetype.DroneScout)
+            {
+                col.radius = 0.45f;
+                col.height = 1.2f;
+                if (dronePrefab != null)
+                {
+                    Instantiate(dronePrefab, obj.transform, false);
+                }
+                else
+                {
+                    CyberCharacterBuilder.BuildDroneVisual(obj.transform, CreateMaterial(new Color(1f, 0.72f, 0.12f), 1.8f), _droneRingMat, _guardVisorMat);
+                }
+            }
+            else if (archetype == AgentArchetype.HeavyEnforcer)
+            {
+                col.radius = 0.55f;
+                col.height = 2.1f;
+                if (heavyPrefab != null)
+                {
+                    Instantiate(heavyPrefab, obj.transform, false);
+                }
+                else
+                {
+                    CyberCharacterBuilder.BuildHeavyVisual(obj.transform, _heavyBodyMat, _heavyDarkMat, _heavyVisorMat, out muzzlePoint);
+                }
+            }
+            else
+            {
+                col.radius = 0.42f;
+                col.height = 1.8f;
+                if (guardPrefab != null)
+                {
+                    Instantiate(guardPrefab, obj.transform, false);
+                }
+                else
+                {
+                    CyberCharacterBuilder.BuildGuardVisual(obj.transform, _guardBodyMat, _guardArmorMat, _guardVisorMat, out muzzlePoint);
+                }
+            }
+
             TacticalGoapAgent agent = obj.AddComponent<TacticalGoapAgent>();
             obj.AddComponent<VisionConeVisualizer>();
-            agent.Configure(id, archetype, target, ammo, shield, med, covers, waypoints);
+            agent.Configure(id, archetype, target, ammo, shield, med, covers, waypoints, muzzlePoint);
             return agent;
+        }
+
+        private Material CreateHologramMaterial(Color baseColor, float alpha)
+        {
+            if (_holoShader != null)
+            {
+                Material mat = new Material(_holoShader);
+                mat.SetColor("_BaseColor", baseColor);
+                mat.SetColor("_RimColor", baseColor * 1.4f);
+                mat.SetFloat("_Alpha", alpha);
+                mat.SetFloat("_FresnelPower", 2.4f);
+                _cachedMaterials.Add(mat);
+                return mat;
+            }
+            return CreateMaterial(baseColor, 1.6f);
         }
 
         private Material CreateMaterial(Color baseColor, float emissionIntensity = 0f)

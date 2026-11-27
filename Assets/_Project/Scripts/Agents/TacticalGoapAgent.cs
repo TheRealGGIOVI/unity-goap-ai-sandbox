@@ -63,7 +63,9 @@ namespace GoapSandbox.Agents
         private bool _tacticalCoverClaimed;
         private LineRenderer _laserBeam;
         private Material _laserMat;
+        private Material _neutralizedMat;
         private Transform _droneRing;
+        private Transform _muzzlePoint;
         private float _laserTimer;
         private static readonly List<TacticalGoapAgent> ActiveAgents = new List<TacticalGoapAgent>();
 
@@ -77,7 +79,8 @@ namespace GoapSandbox.Agents
             Transform shield,
             Transform med,
             List<Transform> covers,
-            List<Transform> waypoints)
+            List<Transform> waypoints,
+            Transform muzzlePoint = null)
         {
             agentId = id;
             archetype = unitArchetype;
@@ -86,6 +89,7 @@ namespace GoapSandbox.Agents
             medStation = med;
             coverBlocks = covers ?? new List<Transform>();
             patrolWaypoints = waypoints ?? new List<Transform>();
+            _muzzlePoint = muzzlePoint;
 
             if (_motor == null) _motor = GetComponent<AgentMotor>();
             if (_sensors == null) _sensors = GetComponent<AgentSensors>();
@@ -189,6 +193,7 @@ namespace GoapSandbox.Agents
         {
             if (_sensors != null) _sensors.OnIntruderDetected -= HandleSensorDetection;
             if (_laserMat != null) Destroy(_laserMat);
+            if (_neutralizedMat != null) Destroy(_neutralizedMat);
         }
 
         private void Update()
@@ -323,12 +328,18 @@ namespace GoapSandbox.Agents
             transform.rotation = Quaternion.Euler(90f, transform.eulerAngles.y, 0f);
             transform.position = new Vector3(transform.position.x, 0.35f, transform.position.z);
 
-            Renderer r = GetComponent<Renderer>();
-            if (r != null && r.material != null)
+            if (_neutralizedMat == null)
             {
-                Color dim = new Color(0.2f, 0.22f, 0.26f);
-                r.material.color = dim;
-                r.material.SetColor("_EmissionColor", dim * 0.2f);
+                Shader lit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+                _neutralizedMat = new Material(lit);
+                _neutralizedMat.color = new Color(0.2f, 0.22f, 0.26f);
+            }
+
+            Renderer[] allRenderers = GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < allRenderers.Length; i++)
+            {
+                if (allRenderers[i] == null || allRenderers[i] is LineRenderer) continue;
+                allRenderers[i].sharedMaterial = _neutralizedMat;
             }
         }
 
@@ -348,7 +359,8 @@ namespace GoapSandbox.Agents
             if (_laserBeam != null)
             {
                 _laserBeam.enabled = true;
-                _laserBeam.SetPosition(0, transform.position + Vector3.up * 1.0f);
+                Vector3 origin = _muzzlePoint != null ? _muzzlePoint.position : (transform.position + Vector3.up * 1.0f);
+                _laserBeam.SetPosition(0, origin);
                 _laserBeam.SetPosition(1, target.position + Vector3.up * 0.9f);
                 _laserTimer = 0.22f;
             }

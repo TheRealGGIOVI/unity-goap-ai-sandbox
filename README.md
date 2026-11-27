@@ -22,18 +22,22 @@
   - Raycast-occluded 3D ground vision cones (`VisionConeVisualizer`) with sighting grace period (`0.35s`) and color-coded alert states (Cyan = Patrol, Amber = Investigating/Sighting, Red = Combat).
   - Squad radio alerts with visual shockwaves + fallen-ally discovery (`CheckForFallenAllies`).
 
-### Cyberpunk Gameplay & Polish
-- **Pre-Game Main Menu & Pause System (`NEON PROTOCOL`):** Live orbiting 3D Cyberpunk arena backdrop with patrolling guards, 4-sector briefing cards with persisted Best Rank/Score (`PlayerPrefs`), 3 Difficulty modes (`Scout`, `Operative`, `Netrunner`), Interactive A\* Benchmark Lab with live bar charts, Controls & AI Codex, and ESC Pause/Settings.
-- **4 Progressive Sectors:** Hack all Orange Data Terminals (`E` for speed boost) to unlock the Green Extraction Zone, escalating up to **Sector 04 // Omega Vault** with dual Scout Drones, Heavy Enforcers, and crossfire Security Turrets.
+### Cyberpunk Gameplay, Rendering & Visual Upgrade
+- **Custom URP 17.6 HLSL Shaders (`Resources/Shaders/`):**
+  - `CyberpunkGridFloor.shader`: Anti-aliased screen-space derivative (`fwidth`) dual-scale world grid with circuit node intersections, radial radar sweep pulse, perimeter vignette, and Unity exponential fog.
+  - `CyberpunkHologram.shader`: Transparent Fresnel rim-glow + animated vertical scanlines + subtle flicker used on Optical Cloak stealth, Data Terminal halo rings, and Extraction beacons.
+- **Stylized Multi-Part Cyber-Rigs (`CyberCharacterBuilder`) & Prefab Override Slots:** Custom articulated Netrunner, Tactical Guard, Hover-Drone, and Heavy Enforcer silhouettes with procedural gait/hover bobbing and banking lean (`CyberBobMotion`), plus Inspector override fields in `CyberpunkArenaBootstrapper` for drop-in FBX/GLB character prefabs.
+- **Pre-Game Main Menu & Pause System (`NEON PROTOCOL`):** Live orbiting 3D Cyberpunk arena backdrop with patrolling guards, AI-generated Cyberpunk hero banner (`Art/menu_hero`) & 5 skill icons (`icon_dash`, `icon_emp`, `icon_cloak`, `icon_takedown`, `icon_ping`), 4-sector briefing cards with persisted Best Rank/Score (`PlayerPrefs`), 3 Difficulty modes (`Scout`, `Operative`, `Netrunner`), Interactive A\* Benchmark Lab with live bar charts, Controls & AI Codex, and ESC Pause/Settings.
+- **4 Architectural Sectors & Hackable Laser Doors (`SectorLayouts` + `LaserSecurityDoor`):** Distinct room/corridor layouts per sector (Server Wing Shortcut, East-West Firewall, Twin-Flank Inner Vault, 4-Room Omega Vault) featuring physical collision + NavMesh-carving Laser Security Doors (`Hold E` to permanently open or `Q` EMP blast to temporarily disable).
 - **Netrunner Toolkit:**
   - **Dash (`Left Shift`):** Burst evasion with cooldown.
-  - **EMP Blast (`Q`):** Disables nearby guards, drones, and turrets for `4.5s`.
-  - **Optical Cloak (`C`):** Temporary holographic invisibility draining Netrunner energy.
+  - **EMP Blast (`Q`):** Disables nearby guards, drones, turrets, and laser doors for `4.5s`.
+  - **Optical Cloak (`C`):** Holographic shader stealth (`CyberpunkHologram`) invisible to vision cones.
   - **Stealth Takedown (`F`):** Silent neutralization from behind or on EMP-stunned units.
   - **Hackable Security Turrets (`Hold E`):** Flip hostile turrets to allied green units that fire on corporate security.
   - **Acoustic Decoy Ping (`Left Click`):** Lure patrolling units away from objectives.
-- **uGUI Cyberpunk HUD & Live Inspector (`[TAB]`):** Real-time goal, action, plan queue, A\* metrics (`Nodes`, `ms`), stress-test triggers (`-45 DMG`, `0 AMMO`, `REPLAN`), in-game benchmark modal, and `S / A / B / C` stealth ranking.
-- **Procedural Audio & URP Post-Processing:** Synthesized WebGL-friendly SFX (`CyberpunkAudioSynth`) and runtime ACES Tonemapping + Bloom + Vignette + Chromatic Aberration pulses (`CyberpunkVFXManager`).
+- **uGUI Cyberpunk HUD & Live Inspector (`[TAB]`):** Icon-backed bottom ability bar, real-time goal/action/plan queue/A\* metrics (`Nodes`, `ms`), stress-test triggers (`-45 DMG`, `0 AMMO`, `REPLAN`), in-game benchmark modal, and `S / A / B / C` stealth ranking.
+- **Procedural Audio & URP Post-Processing:** Synthesized WebGL-friendly SFX (`CyberpunkAudioSynth`) and runtime ACES Tonemapping + Bloom + Vignette + Chromatic Aberration + Dark-Indigo Exponential Fog (`CyberpunkVFXManager`).
 
 ---
 
@@ -46,7 +50,7 @@
 | `Q` | EMP Blast (35 Energy, stuns units & turrets) |
 | `C` | Toggle Optical Cloak (drains Energy, hides from vision) |
 | `F` | Stealth Takedown (behind unaware unit or on EMP'd unit) |
-| `Hold E` | Fast-hack Data Terminal / Hack Security Turret |
+| `Hold E` | Fast-hack Data Terminal / Flip Turret / Open Laser Door |
 | `Left Click` (arena) | Emit Acoustic Decoy Ping |
 | `Tab` | Toggle Live GOAP A\* Inspector |
 | `Esc` | Pause / Settings / Codex Menu |
@@ -58,6 +62,9 @@
 ```text
 Assets/
 └── _Project/
+    ├── Resources/
+    │   ├── Art/                  # AI-generated Cyberpunk skill icons & hero banner (PNG)
+    │   └── Shaders/              # Custom URP HLSL shaders (CyberpunkGridFloor, CyberpunkHologram)
     ├── Scripts/
     │   ├── GOAP/                 # Pure C# assembly (GoapSandbox.GOAP.asmdef)
     │   │   ├── WorldState.cs
@@ -65,13 +72,14 @@ Assets/
     │   │   ├── GoapGoal.cs
     │   │   ├── GoapPlanner.cs
     │   │   └── GoapBenchmarkRunner.cs
-    │   ├── Core/                 # Arena bootstrapper, runtime NavMesh baker, belief keys
+    │   ├── Core/                 # Arena bootstrapper, SectorLayouts, runtime NavMesh baker, belief keys
+    │   ├── Visuals/              # Procedural stylized Cyber-Rigs & gait/banking animation (CyberCharacterBuilder)
     │   ├── Agents/               # TacticalGoapAgent, AgentMotor, AgentSensors, IntruderController, Archetypes
     │   ├── Actions/              # Modular IActionStrategy implementations (Patrol, Chase, Attack, TakeCover, Alarm...)
-    │   ├── Gameplay/             # HackTerminal, ExtractionZone, SecurityTurret, LevelManager (Scoring/Rank)
+    │   ├── Gameplay/             # HackTerminal, LaserSecurityDoor, ExtractionZone, SecurityTurret, LevelManager
     │   ├── Audio/                # Procedural SFX synthesizer (CyberpunkAudioSynth)
     │   ├── VFX/                  # URP Post-Processing Volume & shockwaves/sparks (CyberpunkVFXManager)
-    │   ├── UI/                   # uGUI Cyberpunk HUD & live GOAP inspector (CyberpunkHUDController)
+    │   ├── UI/                   # Pre-game Main Menu, Pause/Settings overlay, uGUI HUD & live GOAP inspector
     │   ├── Debug/                # Raycast-clipped 3D ground vision cone visualizer
     │   └── Editor/               # WebGL release settings & build pipeline (WebGLBuildPipeline)
     └── Tests/

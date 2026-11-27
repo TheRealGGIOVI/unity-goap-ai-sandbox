@@ -385,6 +385,26 @@ namespace GoapSandbox.UI
             sub.text = "GOAP A* INFILTRATION SANDBOX";
             AddShadow(sub);
 
+            Texture2D heroTex = Resources.Load<Texture2D>("Art/menu_hero");
+            if (heroTex != null)
+            {
+                GameObject heroObj = new GameObject("HeroBackdrop");
+                heroObj.transform.SetParent(leftRail.transform, false);
+                RectTransform hrt = heroObj.AddComponent<RectTransform>();
+                hrt.anchorMin = new Vector2(0f, 0f);
+                hrt.anchorMax = new Vector2(1f, 0f);
+                hrt.pivot = new Vector2(0.5f, 0f);
+                hrt.anchoredPosition = new Vector2(0f, 84f);
+                hrt.sizeDelta = new Vector2(-36f, 220f);
+
+                UnityEngine.UI.RawImage heroImg = heroObj.AddComponent<UnityEngine.UI.RawImage>();
+                heroImg.texture = heroTex;
+                heroImg.uvRect = new Rect(0f, 0.08f, 1f, 0.84f);
+                heroImg.color = new Color(0.85f, 0.95f, 1f, 0.30f);
+                heroImg.raycastTarget = false;
+                heroObj.transform.SetAsFirstSibling();
+            }
+
             GameObject pulseLineObj = new GameObject("PulseLine");
             pulseLineObj.transform.SetParent(leftRail.transform, false);
             RectTransform plRt = pulseLineObj.AddComponent<RectTransform>();
@@ -543,16 +563,40 @@ namespace GoapSandbox.UI
 
             GameObject leftCol = CreatePanel("ControlsCard", container, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(32f, -84f), new Vector2(colW, 690f), BgCard, NeonMagenta);
             CreateText("ColTitle", leftCol.transform, new Vector2(20f, -16f), new Vector2(colW - 40f, 32f), 20, FontStyle.Bold, NeonMagenta, TextAnchor.MiddleLeft).text = "NETRUNNER FIELD CONTROLS";
-            CreateText("Body", leftCol.transform, new Vector2(20f, -62f), new Vector2(colW - 40f, 600f), 15, FontStyle.Normal, TextLight, TextAnchor.UpperLeft).text =
+
+            string[] iconKeys = { "Art/icon_dash", "Art/icon_emp", "Art/icon_cloak", "Art/icon_takedown", "Art/icon_ping" };
+            string[] iconTags = { "SHIFT:DASH", "Q:EMP", "C:CLOAK", "F:CUT", "LMB:PING" };
+            float slotStep = (colW - 40f) / 5f;
+            for (int i = 0; i < iconKeys.Length; i++)
+            {
+                float bx = 20f + i * slotStep;
+                Texture2D tex = Resources.Load<Texture2D>(iconKeys[i]);
+                if (tex != null)
+                {
+                    GameObject iconObj = new GameObject("CodexIcon_" + i);
+                    iconObj.transform.SetParent(leftCol.transform, false);
+                    RectTransform irt = iconObj.AddComponent<RectTransform>();
+                    irt.anchorMin = new Vector2(0f, 1f);
+                    irt.anchorMax = new Vector2(0f, 1f);
+                    irt.pivot = new Vector2(0f, 1f);
+                    irt.anchoredPosition = new Vector2(bx + (slotStep - 44f) * 0.5f, -56f);
+                    irt.sizeDelta = new Vector2(44f, 44f);
+                    UnityEngine.UI.RawImage rimg = iconObj.AddComponent<UnityEngine.UI.RawImage>();
+                    rimg.texture = tex;
+                    rimg.raycastTarget = false;
+                }
+                CreateText("CodexLbl_" + i, leftCol.transform, new Vector2(bx, -104f), new Vector2(slotStep, 20f), 11, FontStyle.Bold, NeonCyan, TextAnchor.MiddleCenter).text = iconTags[i];
+            }
+
+            CreateText("Body", leftCol.transform, new Vector2(20f, -138f), new Vector2(colW - 40f, 530f), 15, FontStyle.Normal, TextLight, TextAnchor.UpperLeft).text =
                 "WASD / ARROWS  —  Move Cyber-Intruder\n\n" +
                 "LEFT SHIFT  —  Cyber-Dash burst (2.0s cooldown)\n\n" +
-                "Q  —  EMP Blast (35 NRG): Stuns Guards, Drones & Turrets for 4.5s\n\n" +
+                "Q  —  EMP Blast (35 NRG): Stuns Guards, Drones, Turrets & Laser Doors\n\n" +
                 "C  —  Optical Cloak: Holographic stealth (drains Energy, invisible to vision cones)\n\n" +
                 "F  —  Stealth Takedown: Neutralize unaware guards from behind or EMP'd units\n\n" +
-                "HOLD E  —  Fast-hack Orange Terminals & flip Hostile Turrets to Allied Green\n\n" +
+                "HOLD E  —  Hack Terminals, flip Hostile Turrets & open Laser Security Doors\n\n" +
                 "LEFT CLICK (ARENA)  —  Emit Acoustic Decoy Ping to lure patrols\n\n" +
-                "TAB  —  Toggle Live GOAP A* Inspector HUD\n\n" +
-                "ESC  —  Pause / Settings Menu";
+                "TAB  —  Toggle Live GOAP A* Inspector HUD   |   ESC  —  Pause";
 
             GameObject rightCol = CreatePanel("CodexCard", container, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(56f + colW, -84f), new Vector2(colW, 690f), BgCard, NeonCyan);
             CreateText("ColTitle", rightCol.transform, new Vector2(20f, -16f), new Vector2(colW - 40f, 32f), 20, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft).text = "GOAP AI & SECURITY UNITS";

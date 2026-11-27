@@ -62,6 +62,7 @@ namespace GoapSandbox.Agents
 
         private readonly List<TacticalGoapAgent> _sectorAgents = new List<TacticalGoapAgent>();
         private readonly List<SecurityTurret> _sectorTurrets = new List<SecurityTurret>();
+        private readonly List<LaserSecurityDoor> _sectorDoors = new List<LaserSecurityDoor>();
 
         private Vector3 _wanderTarget;
         private float _wanderTimer;
@@ -70,17 +71,18 @@ namespace GoapSandbox.Agents
         private float _empCooldownTimer;
         private float _cloakCooldownTimer;
 
-        private Renderer _renderer;
+        private Renderer[] _visualRenderers;
         private Material _opaqueMat;
         private Material _cloakMat;
         private static readonly Color BaseColor = new Color(0.95f, 0.15f, 0.55f);
-        private static readonly Color CloakColor = new Color(0.15f, 0.95f, 1f, 0.28f);
+        private static readonly Color CloakColor = new Color(0.15f, 0.95f, 1f, 0.42f);
 
         private void Awake()
         {
             Health = maxHealth;
             Energy = maxEnergy;
-            _renderer = GetComponent<Renderer>();
+            Renderer selfRenderer = GetComponent<Renderer>();
+            if (selfRenderer != null) _visualRenderers = new Renderer[] { selfRenderer };
             InitMaterials();
             PickNewWanderPoint();
         }
@@ -91,36 +93,55 @@ namespace GoapSandbox.Agents
             if (_cloakMat != null) Destroy(_cloakMat);
         }
 
+        public void SetVisualRenderers(Renderer[] renderers)
+        {
+            if (renderers != null && renderers.Length > 0)
+            {
+                _visualRenderers = renderers;
+            }
+        }
+
         private void InitMaterials()
         {
-            if (_renderer == null) return;
-
             Shader litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
             _opaqueMat = new Material(litShader);
             _opaqueMat.color = BaseColor;
             _opaqueMat.EnableKeyword("_EMISSION");
-            _opaqueMat.SetColor("_EmissionColor", BaseColor * 2.0f);
+            _opaqueMat.SetColor("_EmissionColor", BaseColor * 1.8f);
 
-            Shader unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
-            _cloakMat = new Material(unlitShader);
-            _cloakMat.SetFloat("_Surface", 1f);
-            _cloakMat.SetFloat("_Blend", 0f);
-            _cloakMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            _cloakMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-            _cloakMat.SetInt("_ZWrite", 0);
-            _cloakMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            _cloakMat.renderQueue = 3000;
-            _cloakMat.color = CloakColor;
-
-            _renderer.sharedMaterial = _opaqueMat;
+            Shader holoShader = Resources.Load<Shader>("Shaders/CyberpunkHologram");
+            if (holoShader != null)
+            {
+                _cloakMat = new Material(holoShader);
+                _cloakMat.SetColor("_BaseColor", CloakColor);
+                _cloakMat.SetColor("_RimColor", new Color(0.25f, 1f, 0.85f, 1f));
+                _cloakMat.SetFloat("_Alpha", 0.35f);
+            }
+            else
+            {
+                Shader unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+                _cloakMat = new Material(unlitShader);
+                _cloakMat.SetFloat("_Surface", 1f);
+                _cloakMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                _cloakMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                _cloakMat.SetInt("_ZWrite", 0);
+                _cloakMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                _cloakMat.renderQueue = 3000;
+                _cloakMat.color = CloakColor;
+            }
         }
 
-        public void SetSectorEntities(IReadOnlyList<TacticalGoapAgent> agents, IReadOnlyList<SecurityTurret> turrets)
+        public void SetSectorEntities(
+            IReadOnlyList<TacticalGoapAgent> agents,
+            IReadOnlyList<SecurityTurret> turrets,
+            IReadOnlyList<LaserSecurityDoor> doors = null)
         {
             _sectorAgents.Clear();
             if (agents != null) _sectorAgents.AddRange(agents);
             _sectorTurrets.Clear();
             if (turrets != null) _sectorTurrets.AddRange(turrets);
+            _sectorDoors.Clear();
+            if (doors != null) _sectorDoors.AddRange(doors);
         }
 
         public void ResetIntruder(Vector3 spawnPosition)
@@ -284,7 +305,19 @@ namespace GoapSandbox.Agents
                     turret.ApplyEmpStun(empStunDuration);
                 }
             }
+
+            for (int i = 0; i < _sectorDoors.Count; i++)
+            {
+                LaserSecurityDoor door = _sectorDoors[i];
+                if (door == null) continue;
+                if (Vector3.Distance(Flatten(transform.position), Flatten(door.transform.position)) <= empRadius)
+                {
+                    door.ApplyEmpStun(6.0f);
+                }
+            }
         }
+
+        private Material[] _savedOpaqueMaterials;
 
         private void SetCloak(bool active)
         {
@@ -292,9 +325,28 @@ namespace GoapSandbox.Agents
             IsCloaked = active;
             CyberpunkAudioSynth.Instance?.PlayCloak(active);
 
-            if (_renderer != null)
+            if (_visualRenderers == null || _visualRenderers.Length == 0) return;
+
+            if (active)
             {
-                _renderer.sharedMaterial = active ? _cloakMat : _opaqueMat;
+                if (_savedOpaqueMaterials == null || _savedOpaqueMaterials.Length != _visualRenderers.Length)
+                {
+                    _savedOpaqueMaterials = new Material[_visualRenderers.Length];
+                }
+                for (int i = 0; i < _visualRenderers.Length; i++)
+                {
+                    if (_visualRenderers[i] == null) continue;
+                    _savedOpaqueMaterials[i] = _visualRenderers[i].sharedMaterial;
+                    _visualRenderers[i].sharedMaterial = _cloakMat;
+                }
+            }
+            else if (_savedOpaqueMaterials != null)
+            {
+                for (int i = 0; i < _visualRenderers.Length; i++)
+                {
+                    if (_visualRenderers[i] == null) continue;
+                    _visualRenderers[i].sharedMaterial = _savedOpaqueMaterials[i] ?? _opaqueMat;
+                }
             }
         }
 

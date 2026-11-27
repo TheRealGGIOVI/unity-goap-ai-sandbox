@@ -40,6 +40,7 @@ namespace GoapSandbox.UI
             public UnityEngine.UI.Image Background;
             public UnityEngine.UI.Image TopAccent;
             public UnityEngine.UI.Image CooldownFill;
+            public UnityEngine.UI.RawImage Icon;
             public UnityEngine.UI.Text TitleText;
             public UnityEngine.UI.Text StatusText;
         }
@@ -61,6 +62,7 @@ namespace GoapSandbox.UI
         private readonly List<AgentSensors> _agentSensors = new List<AgentSensors>();
         private readonly List<HackTerminal> _terminals = new List<HackTerminal>();
         private readonly List<SecurityTurret> _turrets = new List<SecurityTurret>();
+        private readonly List<LaserSecurityDoor> _doors = new List<LaserSecurityDoor>();
         private readonly List<AgentCardUI> _agentCards = new List<AgentCardUI>();
         private readonly List<FloatingLabel> _agentLabels = new List<FloatingLabel>();
         private readonly List<FloatingLabel> _worldPromptLabels = new List<FloatingLabel>();
@@ -119,7 +121,8 @@ namespace GoapSandbox.UI
             IntruderController intruder,
             LevelManager levelManager,
             List<HackTerminal> terminals,
-            List<SecurityTurret> turrets)
+            List<SecurityTurret> turrets,
+            List<LaserSecurityDoor> doors = null)
         {
             _agents.Clear();
             _agentSensors.Clear();
@@ -135,6 +138,8 @@ namespace GoapSandbox.UI
             if (terminals != null) _terminals.AddRange(terminals);
             _turrets.Clear();
             if (turrets != null) _turrets.AddRange(turrets);
+            _doors.Clear();
+            if (doors != null) _doors.AddRange(doors);
 
             _intruder = intruder;
             _levelManager = levelManager;
@@ -446,6 +451,36 @@ namespace GoapSandbox.UI
                 }
             }
 
+            for (int i = 0; i < _doors.Count && promptIdx < _worldPromptLabels.Count; i++)
+            {
+                LaserSecurityDoor door = _doors[i];
+                if (door == null || door.IsOpen) continue;
+
+                bool showPrompt = door.IsPlayerInHackRange || door.IsEmpDisabled;
+                if (!showPrompt) continue;
+
+                if (TryWorldToCanvas(door.transform.position + Vector3.up * 2.35f, out Vector2 pos))
+                {
+                    FloatingLabel lbl = _worldPromptLabels[promptIdx++];
+                    lbl.Rect.gameObject.SetActive(true);
+                    lbl.Rect.anchoredPosition = pos;
+
+                    if (door.IsPlayerInHackRange)
+                    {
+                        int pct = Mathf.RoundToInt(door.HackProgressNormalized * 100f);
+                        lbl.Background.color = new Color(0.08f, 0.25f, 0.20f, 0.94f);
+                        lbl.Label.color = NeonGreen;
+                        lbl.Label.text = pct > 0 ? string.Format("HACKING DOOR {0}%", pct) : "HOLD [E] HACK LASER DOOR";
+                    }
+                    else
+                    {
+                        lbl.Background.color = new Color(0.05f, 0.22f, 0.36f, 0.92f);
+                        lbl.Label.color = NeonCyan;
+                        lbl.Label.text = string.Format("DOOR [EMP DISABLED {0:0.0}s]", door.EmpRemaining);
+                    }
+                }
+            }
+
             for (int i = promptIdx; i < _worldPromptLabels.Count; i++)
             {
                 _worldPromptLabels[i].Rect.gameObject.SetActive(false);
@@ -583,12 +618,12 @@ namespace GoapSandbox.UI
             CreateFillBar(panel.transform, new Vector2(20f, -14f), new Vector2(432f, 30f), new Color(0.20f, 0.06f, 0.11f, 1f), new Color(0.84f, 0.10f, 0.36f, 1f), out _hpFill, out _hpText);
             CreateFillBar(panel.transform, new Vector2(468f, -14f), new Vector2(432f, 30f), new Color(0.04f, 0.13f, 0.20f, 1f), new Color(0.00f, 0.56f, 0.78f, 1f), out _energyFill, out _energyText);
 
-            // 5 Spacious Ability Cards (168x88, 10px gap)
-            _dashSlot = CreateAbilitySlot(panel.transform, 20f, "[SHIFT] DASH", "READY", NeonCyan);
-            _empSlot = CreateAbilitySlot(panel.transform, 198f, "[Q] EMP", "READY (35 NRG)", NeonCyan);
-            _cloakSlot = CreateAbilitySlot(panel.transform, 376f, "[C] CLOAK", "READY", NeonCyan);
-            _takedownSlot = CreateAbilitySlot(panel.transform, 554f, "[F] TAKEDOWN", "BEHIND / EMP", NeonAmber);
-            _interactSlot = CreateAbilitySlot(panel.transform, 732f, "[LMB] PING", "[E] HACK", TextLight);
+            // 5 Spacious Ability Cards (168x88, 10px gap) with AI-generated skill icons
+            _dashSlot = CreateAbilitySlot(panel.transform, 20f, "[SHIFT] DASH", "READY", NeonCyan, Resources.Load<Texture2D>("Art/icon_dash"));
+            _empSlot = CreateAbilitySlot(panel.transform, 198f, "[Q] EMP", "READY (35 NRG)", NeonCyan, Resources.Load<Texture2D>("Art/icon_emp"));
+            _cloakSlot = CreateAbilitySlot(panel.transform, 376f, "[C] CLOAK", "READY", NeonCyan, Resources.Load<Texture2D>("Art/icon_cloak"));
+            _takedownSlot = CreateAbilitySlot(panel.transform, 554f, "[F] CUT", "BEHIND / EMP", NeonAmber, Resources.Load<Texture2D>("Art/icon_takedown"));
+            _interactSlot = CreateAbilitySlot(panel.transform, 732f, "[LMB] PING", "[E] HACK", TextLight, Resources.Load<Texture2D>("Art/icon_ping"));
         }
 
         private static void UpdateSlotVisual(AbilitySlotUI slot, bool isReady, bool isActive, string status, Color accentColor)
@@ -596,6 +631,10 @@ namespace GoapSandbox.UI
             slot.Background.color = isActive ? SlotBgActive : (isReady ? SlotBgReady : SlotBgCooldown);
             slot.TopAccent.color = (isReady || isActive) ? accentColor : TextMuted;
             slot.CooldownFill.color = (isReady || isActive) ? accentColor : new Color(0.32f, 0.42f, 0.52f, 0.7f);
+            if (slot.Icon != null)
+            {
+                slot.Icon.color = (isReady || isActive) ? Color.white : new Color(0.45f, 0.52f, 0.62f, 0.65f);
+            }
             slot.TitleText.color = (isReady || isActive) ? Color.white : TextMuted;
             slot.StatusText.color = isActive ? NeonGreen : (isReady ? accentColor : TextMuted);
             slot.StatusText.text = status;
@@ -818,7 +857,7 @@ namespace GoapSandbox.UI
             AddTextShadow(label);
         }
 
-        private AbilitySlotUI CreateAbilitySlot(Transform parent, float x, string title, string initialStatus, Color accentColor)
+        private AbilitySlotUI CreateAbilitySlot(Transform parent, float x, string title, string initialStatus, Color accentColor, Texture2D iconTex = null)
         {
             GameObject slot = CreatePanel("AbilitySlot_" + title, parent, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(x, 14f), new Vector2(168f, 88f), SlotBgReady, accentColor);
             UnityEngine.UI.Image bg = slot.GetComponent<UnityEngine.UI.Image>();
@@ -831,11 +870,36 @@ namespace GoapSandbox.UI
                 topAccent.rectTransform.sizeDelta = new Vector2(0f, 4f);
             }
 
-            UnityEngine.UI.Text titleTxt = CreateText("Title", slot.transform, new Vector2(6f, -10f), new Vector2(156f, 30f), 16, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter);
+            UnityEngine.UI.RawImage iconImg = null;
+            float textX = 6f;
+            float textW = 156f;
+            TextAnchor align = TextAnchor.MiddleCenter;
+            int titleSize = 15;
+            if (iconTex != null)
+            {
+                GameObject iconObj = new GameObject("Icon");
+                iconObj.transform.SetParent(slot.transform, false);
+                RectTransform irt = iconObj.AddComponent<RectTransform>();
+                irt.anchorMin = new Vector2(0f, 1f);
+                irt.anchorMax = new Vector2(0f, 1f);
+                irt.pivot = new Vector2(0f, 1f);
+                irt.anchoredPosition = new Vector2(8f, -20f);
+                irt.sizeDelta = new Vector2(44f, 44f);
+                iconImg = iconObj.AddComponent<UnityEngine.UI.RawImage>();
+                iconImg.texture = iconTex;
+                iconImg.raycastTarget = false;
+
+                textX = 58f;
+                textW = 104f;
+                align = TextAnchor.MiddleLeft;
+                titleSize = 13;
+            }
+
+            UnityEngine.UI.Text titleTxt = CreateText("Title", slot.transform, new Vector2(textX, -12f), new Vector2(textW, 28f), titleSize, FontStyle.Bold, Color.white, align);
             titleTxt.text = title;
             AddTextShadow(titleTxt);
 
-            UnityEngine.UI.Text statusTxt = CreateText("Status", slot.transform, new Vector2(6f, -44f), new Vector2(156f, 28f), 14, FontStyle.Bold, accentColor, TextAnchor.MiddleCenter);
+            UnityEngine.UI.Text statusTxt = CreateText("Status", slot.transform, new Vector2(textX, -42f), new Vector2(textW, 28f), 12, FontStyle.Bold, accentColor, align);
             statusTxt.text = initialStatus;
             AddTextShadow(statusTxt);
 
@@ -867,6 +931,7 @@ namespace GoapSandbox.UI
                 Background = bg,
                 TopAccent = topAccent,
                 CooldownFill = cdFill,
+                Icon = iconImg,
                 TitleText = titleTxt,
                 StatusText = statusTxt
             };
