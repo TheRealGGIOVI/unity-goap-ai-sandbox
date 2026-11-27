@@ -15,6 +15,7 @@ namespace GoapSandbox.Gameplay
         [SerializeField] private float hackDuration = 2.4f;
 
         public bool IsHacked { get; private set; }
+        public bool IsPlayerInRange { get; private set; }
         public float ProgressNormalized => Mathf.Clamp01(_progress / hackDuration);
 
         public event Action<HackTerminal> OnHacked;
@@ -45,6 +46,7 @@ namespace GoapSandbox.Gameplay
 
         private void Update()
         {
+            IsPlayerInRange = false;
             if (!LevelManager.IsMatchActive || IsHacked || _intruder == null) return;
 
             float dist = Vector3.Distance(
@@ -53,19 +55,33 @@ namespace GoapSandbox.Gameplay
 
             if (dist <= hackRadius)
             {
+                IsPlayerInRange = true;
                 float speedMultiplier = (Keyboard.current != null && Keyboard.current.eKey.isPressed) ? 1.6f : 1.0f;
                 _progress += Time.deltaTime * speedMultiplier;
                 CyberpunkAudioSynth.Instance?.PlayHackTick();
 
                 if (_progress >= hackDuration)
                 {
-                    IsHacked = true;
-                    ApplyColor(HackedColor, 2.4f);
-                    CyberpunkAudioSynth.Instance?.PlayHackComplete();
-                    CyberpunkVFXManager.Instance?.SpawnShockwave(transform.position, HackedColor, 4.5f, 0.45f);
-                    OnHacked?.Invoke(this);
+                    CompleteHackInternal();
                 }
             }
+        }
+
+        public void CompleteInstantHack()
+        {
+            if (IsHacked) return;
+            _progress = hackDuration;
+            CompleteHackInternal();
+        }
+
+        private void CompleteHackInternal()
+        {
+            IsHacked = true;
+            IsPlayerInRange = false;
+            ApplyColor(HackedColor, 2.4f);
+            CyberpunkAudioSynth.Instance?.PlayHackComplete();
+            CyberpunkVFXManager.Instance?.SpawnShockwave(transform.position, HackedColor, 5.2f, 0.45f);
+            OnHacked?.Invoke(this);
         }
 
         private void ApplyColor(Color color, float emission)

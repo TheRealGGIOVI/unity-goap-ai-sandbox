@@ -1,3 +1,4 @@
+using System;
 using GoapSandbox.Audio;
 using GoapSandbox.VFX;
 using UnityEngine;
@@ -21,6 +22,8 @@ namespace GoapSandbox.Gameplay
         public float EmpRemaining => Mathf.Max(0f, _empTimer);
         public bool IsPlayerInHackRange { get; private set; }
         public float HackProgressNormalized => Mathf.Clamp01(_hackProgress / hackDuration);
+
+        public event Action OnOpened;
 
         private Transform _intruder;
         private BoxCollider _blockingCollider;
@@ -144,6 +147,7 @@ namespace GoapSandbox.Gameplay
                     SetEmission(_consoleMat, OpenConsoleColor, 2.3f);
                     CyberpunkAudioSynth.Instance?.PlayHackComplete();
                     CyberpunkVFXManager.Instance?.SpawnShockwave(transform.position, OpenConsoleColor, 4.5f, 0.45f);
+                    OnOpened?.Invoke();
                 }
             }
         }

@@ -44,6 +44,7 @@ namespace GoapSandbox.Agents
         public bool IsEmpStunned => _empStunTimer > 0f;
         public float EmpStunRemaining => Mathf.Max(0f, _empStunTimer);
         public bool CanSeeIntruder => !IsNeutralized && !IsEmpStunned && _sensors != null && _sensors.CanSeeTarget;
+        public bool IsBossPhaseTwo { get; private set; }
 
         public WorldState CurrentBeliefs { get; private set; } = new WorldState();
         public PlanResult LastPlan { get; private set; }
@@ -61,6 +62,7 @@ namespace GoapSandbox.Agents
         private float _radioCooldown;
         private float _empStunTimer;
         private bool _tacticalCoverClaimed;
+        private bool _bossReinforcementsCalled;
         private LineRenderer _laserBeam;
         private Material _laserMat;
         private Material _neutralizedMat;
@@ -70,6 +72,7 @@ namespace GoapSandbox.Agents
         private static readonly List<TacticalGoapAgent> ActiveAgents = new List<TacticalGoapAgent>();
 
         public event Action OnIntruderDetected;
+        public event Action<TacticalGoapAgent> OnBossSummonDrones;
 
         public void Configure(
             string id,
@@ -135,6 +138,18 @@ namespace GoapSandbox.Agents
                     speed = 4.1f;
                     visionDist = 13.0f;
                     visionAngle = 95f;
+                    break;
+
+                case AgentArchetype.OmegaWardenBoss:
+                    maxHealth = 280f;
+                    maxShield = 220f;
+                    maxAmmo = 14;
+                    attackRange = 10.0f;
+                    damagePerShot = 18f;
+                    fireInterval = 0.85f;
+                    speed = 4.2f;
+                    visionDist = 14.5f;
+                    visionAngle = 115f;
                     break;
 
                 default:
@@ -292,6 +307,29 @@ namespace GoapSandbox.Agents
             }
         }
 
+        public void ApplyBossBackdoorStrike()
+        {
+            if (IsNeutralized) return;
+
+            Shield = 0f;
+            Health = Mathf.Max(0f, Health - 120f);
+            CyberpunkVFXManager.Instance?.SpawnSparks(transform.position + Vector3.up * 1.1f, new Color(1f, 0.16f, 0.52f), 20);
+            CyberpunkVFXManager.Instance?.SpawnShockwave(transform.position, new Color(0.1f, 0.92f, 1f), 5.5f, 0.45f);
+
+            if (Health <= 0f)
+            {
+                NeutralizeByTakedown();
+                return;
+            }
+
+            if (!IsBossPhaseTwo)
+            {
+                IsBossPhaseTwo = true;
+                fireInterval = 0.62f;
+            }
+            ForceReplan();
+        }
+
         public void ApplyEmpStun(float duration)
         {
             if (IsNeutralized) return;
@@ -395,7 +433,7 @@ namespace GoapSandbox.Agents
             _planQueue.Clear();
             RefreshBeliefs();
 
-            LastPlan = _planner.PlanBestGoal(CurrentBeliefs, _goals, _actions);
+            LastPlan = _planner.PlanBestGoal(CurrentBeliefs, _goals, _actions, captureTrace: true);
             if (LastPlan.Success)
             {
                 foreach (GoapAction action in LastPlan.Actions)
@@ -470,6 +508,15 @@ namespace GoapSandbox.Agents
                 _tacticalCoverClaimed = false;
             }
 
+            if (archetype == AgentArchetype.OmegaWardenBoss && !IsBossPhaseTwo &&
+                (Health < maxHealth * 0.55f || Shield <= 0f))
+            {
+                IsBossPhaseTwo = true;
+                fireInterval = 0.62f;
+                CyberpunkAudioSynth.Instance?.PlayAlert();
+                CyberpunkVFXManager.Instance?.SpawnShockwave(transform.position, new Color(1f, 0.16f, 0.55f), 8.5f, 0.65f);
+            }
+
             CurrentBeliefs
                 .Set(BeliefKeys.HasTarget, hasTarget)
                 .Set(BeliefKeys.TargetInRange, inRange)
@@ -480,7 +527,9 @@ namespace GoapSandbox.Agents
                 .Set(BeliefKeys.InCover, _tacticalCoverClaimed)
                 .Set(BeliefKeys.HasPendingPing, _sensors.HasPendingPing)
                 .Set(BeliefKeys.AreaSecured, false)
-                .Set(BeliefKeys.AlarmBroadcasted, false);
+                .Set(BeliefKeys.AlarmBroadcasted, false)
+                .Set(BeliefKeys.BossPhaseTwo, IsBossPhaseTwo)
+                .Set(BeliefKeys.ReinforcementsCalled, _bossReinforcementsCalled);
         }
 
         private void BuildGoalsAndActions()
@@ -494,27 +543,46 @@ namespace GoapSandbox.Agents
                 return;
             }
 
-            bool requireCoverToRecover = archetype == AgentArchetype.HeavyEnforcer;
+            bool requireCoverToRecover = archetype == AgentArchetype.HeavyEnforcer || archetype == AgentArchetype.OmegaWardenBoss;
 
             _goals.Add(new GoapGoal(
                 "Survive",
                 new WorldState().Set(BeliefKeys.LowHealth, false).Set(BeliefKeys.LowShield, false),
-                priorityEvaluator: () => (Health < maxHealth * 0.45f || Shield < maxShield * 0.35f) ? 100f : 0f));
+                priorityEvaluator: () => (Health < maxHealth * 0.45f || Shield < maxShield * 0.35f) ? 100f * GoapWeightConfig.SurviveWeight : 0f));
 
             _goals.Add(new GoapGoal(
                 "EliminateThreat",
                 new WorldState().Set(BeliefKeys.TargetEliminated, true),
-                priorityEvaluator: () => _sensors.HasTargetMemory ? 75f : 0f));
+                priorityEvaluator: () => _sensors.HasTargetMemory ? 75f * GoapWeightConfig.CombatWeight : 0f));
 
             _goals.Add(new GoapGoal(
                 "InvestigatePing",
                 new WorldState().Set(BeliefKeys.HasPendingPing, false),
-                priorityEvaluator: () => _sensors.HasPendingPing ? 45f : 0f));
+                priorityEvaluator: () => _sensors.HasPendingPing ? 45f * GoapWeightConfig.InvestigateWeight : 0f));
 
             _goals.Add(new GoapGoal(
                 "PatrolSector",
                 new WorldState().Set(BeliefKeys.AreaSecured, true),
                 staticPriority: 10f));
+
+            if (archetype == AgentArchetype.OmegaWardenBoss)
+            {
+                _goals.Add(new GoapGoal(
+                    "DeployReinforcements",
+                    new WorldState().Set(BeliefKeys.ReinforcementsCalled, true),
+                    priorityEvaluator: () => (IsBossPhaseTwo && !_bossReinforcementsCalled) ? 115f : 0f));
+
+                _actions.Add(new GoapAction(
+                    "SummonScoutDrones",
+                    new WorldState().Set(BeliefKeys.BossPhaseTwo, true),
+                    new WorldState().Set(BeliefKeys.ReinforcementsCalled, true),
+                    baseCost: 0.8f,
+                    strategy: new BossSummonStrategy(_motor, () =>
+                    {
+                        _bossReinforcementsCalled = true;
+                        OnBossSummonDrones?.Invoke(this);
+                    })));
+            }
 
             _actions.Add(new GoapAction(
                 "Patrol",
@@ -585,17 +653,17 @@ namespace GoapSandbox.Agents
             _goals.Add(new GoapGoal(
                 "Survive",
                 new WorldState().Set(BeliefKeys.LowShield, false),
-                priorityEvaluator: () => Shield < maxShield * 0.35f ? 100f : 0f));
+                priorityEvaluator: () => Shield < maxShield * 0.35f ? 100f * GoapWeightConfig.SurviveWeight : 0f));
 
             _goals.Add(new GoapGoal(
                 "BroadcastIntruderAlert",
                 new WorldState().Set(BeliefKeys.AlarmBroadcasted, true),
-                priorityEvaluator: () => _sensors.HasTargetMemory ? 85f : 0f));
+                priorityEvaluator: () => _sensors.HasTargetMemory ? 85f * GoapWeightConfig.CombatWeight : 0f));
 
             _goals.Add(new GoapGoal(
                 "InvestigatePing",
                 new WorldState().Set(BeliefKeys.HasPendingPing, false),
-                priorityEvaluator: () => _sensors.HasPendingPing ? 45f : 0f));
+                priorityEvaluator: () => _sensors.HasPendingPing ? 45f * GoapWeightConfig.InvestigateWeight : 0f));
 
             _goals.Add(new GoapGoal(
                 "PatrolSector",
@@ -669,6 +737,41 @@ namespace GoapSandbox.Agents
             _laserBeam.sharedMaterial = _laserMat;
             _laserBeam.startColor = new Color(1f, 0.2f, 0.45f, 1f);
             _laserBeam.endColor = new Color(1f, 0.7f, 0.2f, 1f);
+        }
+
+        private sealed class BossSummonStrategy : IActionStrategy
+        {
+            private readonly AgentMotor _motor;
+            private readonly Action _onSummon;
+            private float _timer;
+
+            public bool CanPerform => true;
+            public bool IsComplete { get; private set; }
+
+            public BossSummonStrategy(AgentMotor motor, Action onSummon)
+            {
+                _motor = motor;
+                _onSummon = onSummon;
+            }
+
+            public void Start()
+            {
+                IsComplete = false;
+                _timer = 0.35f;
+                _motor.Stop();
+            }
+
+            public void Tick(float deltaTime)
+            {
+                _timer -= deltaTime;
+                if (_timer <= 0f && !IsComplete)
+                {
+                    _onSummon?.Invoke();
+                    IsComplete = true;
+                }
+            }
+
+            public void Stop() { }
         }
     }
 }

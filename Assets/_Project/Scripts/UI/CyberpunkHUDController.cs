@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Text;
 using GoapSandbox.Agents;
@@ -63,6 +64,8 @@ namespace GoapSandbox.UI
         private readonly List<HackTerminal> _terminals = new List<HackTerminal>();
         private readonly List<SecurityTurret> _turrets = new List<SecurityTurret>();
         private readonly List<LaserSecurityDoor> _doors = new List<LaserSecurityDoor>();
+        private readonly List<SecurityCamera> _cameras = new List<SecurityCamera>();
+        private readonly List<CyberVent> _vents = new List<CyberVent>();
         private readonly List<AgentCardUI> _agentCards = new List<AgentCardUI>();
         private readonly List<FloatingLabel> _agentLabels = new List<FloatingLabel>();
         private readonly List<FloatingLabel> _worldPromptLabels = new List<FloatingLabel>();
@@ -70,6 +73,28 @@ namespace GoapSandbox.UI
 
         private IntruderController _intruder;
         private LevelManager _levelManager;
+        private SectorBlueprint _currentBlueprint;
+        private Action<AgentArchetype> _onSpawnUnit;
+        private TacticalMinimapUI _minimap;
+        private GoapSearchGraphUI _searchGraph;
+        private BreachProtocolUI _breachUi;
+
+        // Boss Bar UI
+        private GameObject _bossBarRoot;
+        private UnityEngine.UI.Text _bossBarTitle;
+        private UnityEngine.UI.Image _bossShieldFill;
+        private UnityEngine.UI.Image _bossHpFill;
+
+        // AI Sandbox Lab UI
+        private GameObject _aiLabPanel;
+        private UnityEngine.UI.Slider _surviveSlider;
+        private UnityEngine.UI.Slider _combatSlider;
+        private UnityEngine.UI.Slider _investigateSlider;
+        private UnityEngine.UI.Text _surviveValTxt;
+        private UnityEngine.UI.Text _combatValTxt;
+        private UnityEngine.UI.Text _investigateValTxt;
+        private List<BenchmarkTierResult> _lastBenchResults;
+        private UnityEngine.UI.Text _benchStatusText;
         private Camera _mainCam;
         private Font _font;
         private Canvas _canvas;
@@ -123,7 +148,11 @@ namespace GoapSandbox.UI
             LevelManager levelManager,
             List<HackTerminal> terminals,
             List<SecurityTurret> turrets,
-            List<LaserSecurityDoor> doors = null)
+            List<LaserSecurityDoor> doors = null,
+            List<SecurityCamera> cameras = null,
+            List<CyberVent> vents = null,
+            SectorBlueprint blueprint = null,
+            Action<AgentArchetype> onSpawnUnit = null)
         {
             _agents.Clear();
             _agentSensors.Clear();
@@ -141,9 +170,15 @@ namespace GoapSandbox.UI
             if (turrets != null) _turrets.AddRange(turrets);
             _doors.Clear();
             if (doors != null) _doors.AddRange(doors);
+            _cameras.Clear();
+            if (cameras != null) _cameras.AddRange(cameras);
+            _vents.Clear();
+            if (vents != null) _vents.AddRange(vents);
 
             _intruder = intruder;
             _levelManager = levelManager;
+            _currentBlueprint = blueprint;
+            _onSpawnUnit = onSpawnUnit;
             _mainCam = Camera.main;
             _textRefreshTimer = 0f;
 
@@ -155,7 +190,24 @@ namespace GoapSandbox.UI
             EnsureFloatingLabelPools();
             ToggleInspector(GameSettings.ShowInspectorOnStart);
 
+            _minimap?.PopulateSector(_currentBlueprint, _intruder, _levelManager, _agents, _terminals, _doors, _cameras, _vents);
+            _searchGraph?.SetAgents(_agents);
+            _searchGraph?.SetOpen(false);
+            _breachUi?.Close();
+            if (_aiLabPanel != null) _aiLabPanel.SetActive(false);
+
             if (_endModal != null) _endModal.SetActive(false);
+        }
+
+        public void RegisterDynamicAgent(TacticalGoapAgent agent)
+        {
+            if (agent == null || _agents.Contains(agent)) return;
+            _agents.Add(agent);
+            _agentSensors.Add(agent.GetComponent<AgentSensors>());
+            RebuildInspectorAgentCards();
+            EnsureFloatingLabelPools();
+            _minimap?.AddDynamicAgent(agent);
+            _searchGraph?.SetAgents(_agents);
         }
 
         public void SetHudVisible(bool visible)
@@ -167,6 +219,12 @@ namespace GoapSandbox.UI
                 _agentSensors.Clear();
                 _terminals.Clear();
                 _turrets.Clear();
+                _doors.Clear();
+                _cameras.Clear();
+                _vents.Clear();
+                _breachUi?.Close();
+                _searchGraph?.SetOpen(false);
+                if (_aiLabPanel != null) _aiLabPanel.SetActive(false);
             }
         }
 
@@ -184,13 +242,32 @@ namespace GoapSandbox.UI
                 if (_pingMarkerTimer <= 0f && _pingMarker != null) _pingMarker.SetActive(false);
             }
 
-            if (Keyboard.current != null && Keyboard.current.tabKey.wasPressedThisFrame &&
-                _levelManager != null && _levelManager.State == MatchState.Playing)
+            Keyboard kb = Keyboard.current;
+            bool playing = _levelManager != null && _levelManager.State == MatchState.Playing;
+            bool breaching = _breachUi != null && _breachUi.IsOpen;
+
+            if (kb != null && playing && !breaching)
             {
-                ToggleInspector(!_inspectorVisible);
+                if (kb.tabKey.wasPressedThisFrame) ToggleInspector(!_inspectorVisible);
+                if (kb.mKey.wasPressedThisFrame) _minimap?.ToggleVisible();
+                if (kb.hKey.wasPressedThisFrame) _searchGraph?.Toggle();
+                if (kb.lKey.wasPressedThisFrame && _aiLabPanel != null) _aiLabPanel.SetActive(!_aiLabPanel.activeSelf);
+
+                if (kb.rKey.wasPressedThisFrame)
+                {
+                    for (int i = 0; i < _terminals.Count; i++)
+                    {
+                        HackTerminal t = _terminals[i];
+                        if (t != null && !t.IsHacked && t.IsPlayerInRange)
+                        {
+                            _breachUi?.Open(t, _intruder, _levelManager, _agents);
+                            break;
+                        }
+                    }
+                }
             }
 
-            if (_levelManager != null && _levelManager.State == MatchState.Playing)
+            if (playing && !breaching)
             {
                 HandleMousePing();
             }
@@ -249,7 +326,10 @@ namespace GoapSandbox.UI
                 _dashSlot.CooldownFill.rectTransform.anchorMax = new Vector2(1f - _intruder.DashCooldownNormalized, 1f);
                 _empSlot.CooldownFill.rectTransform.anchorMax = new Vector2(1f - _intruder.EmpCooldownNormalized, 1f);
                 _cloakSlot.CooldownFill.rectTransform.anchorMax = new Vector2(_intruder.IsCloaked ? enPct : 1f - _intruder.CloakCooldownNormalized, 1f);
+                _interactSlot.CooldownFill.rectTransform.anchorMax = new Vector2(1f - _intruder.MineCooldownNormalized, 1f);
             }
+
+            UpdateBossBar();
 
             if (_levelManager.State != MatchState.Playing && _endModal != null && !_endModal.activeSelf)
             {
@@ -262,10 +342,27 @@ namespace GoapSandbox.UI
 
             int mins = Mathf.FloorToInt(_levelManager.ElapsedTime / 60f);
             int secs = Mathf.FloorToInt(_levelManager.ElapsedTime % 60f);
-            _missionHeader.text = string.Format("SECTOR {0:00} / {1:00}  //  TIME {2:00}:{3:00}",
-                _levelManager.CurrentSector, _levelManager.MaxSectors, mins, secs);
-            _missionDetails.text = string.Format("TERMINALS: {0} / {1}    |    DETECTIONS: {2}    |    TAKEDOWNS: {3}",
-                _levelManager.HackedCount, _levelManager.TotalTerminals, _levelManager.TimesDetected, _levelManager.TakedownsCount);
+            string timeStr = GameSettings.MutatorSpeedrun
+                ? string.Format("{0:00}:{1:00}.{2:000}", mins, secs, Mathf.FloorToInt((_levelManager.ElapsedTime * 1000f) % 1000f))
+                : string.Format("{0:00}:{1:00}", mins, secs);
+
+            if (_levelManager.IsEndlessMode)
+            {
+                _missionHeader.text = string.Format("ENDLESS WAVE {0:00}  //  TIME {1}", _levelManager.EndlessWave, timeStr);
+            }
+            else
+            {
+                float pb = GameSettings.MutatorSpeedrun ? GameSettings.GetBestTime(_levelManager.CurrentSector) : 0f;
+                string pbTag = pb > 0f ? string.Format(" (PB {0:0.0}s)", pb) : string.Empty;
+                _missionHeader.text = string.Format("SECTOR {0:00} / {1:00}  //  TIME {2}{3}",
+                    _levelManager.CurrentSector, _levelManager.MaxSectors, timeStr, pbTag);
+            }
+
+            string mutTag = string.Empty;
+            if (GameSettings.MutatorBlackout) mutTag += " [BLACKOUT]";
+            if (GameSettings.MutatorGhostProtocol) mutTag += " [GHOST]";
+            _missionDetails.text = string.Format("TERMINALS: {0} / {1}   |   DETECT: {2}   |   [LMB] PING{3}",
+                _levelManager.HackedCount, _levelManager.TotalTerminals, _levelManager.TimesDetected, mutTag);
 
             bool unlocked = _levelManager.ExtractionUnlocked;
             _extractionBadge.color = unlocked ? new Color(0.08f, 0.36f, 0.2f, 0.95f) : new Color(0.32f, 0.10f, 0.14f, 0.95f);
@@ -306,6 +403,13 @@ namespace GoapSandbox.UI
                 _takedownSlot.TitleText.color = hasTakedown ? Color.white : TextLight;
                 _takedownSlot.StatusText.color = hasTakedown ? NeonAmber : TextMuted;
                 _takedownSlot.StatusText.text = hasTakedown ? "EXECUTE NOW!" : "BEHIND / EMP";
+
+                string mineStatus = _intruder.IsMineReady
+                    ? "READY (25 NRG)"
+                    : (_intruder.MineCooldownRemaining > 0f
+                        ? string.Format("{0:0.0}s", _intruder.MineCooldownRemaining)
+                        : "LOW ENERGY");
+                UpdateSlotVisual(_interactSlot, _intruder.IsMineReady, _intruder.ActiveMine != null, mineStatus, _intruder.ActiveMine != null ? NeonAmber : TextLight);
 
                 if (_autoWanderBtnText != null)
                 {
@@ -387,7 +491,9 @@ namespace GoapSandbox.UI
                 {
                     lbl.Background.color = new Color(0.42f, 0.24f, 0.04f, 0.95f);
                     lbl.Label.color = NeonAmber;
-                    lbl.Label.text = string.Format("[F] STEALTH TAKEDOWN ({0})", agent.AgentId);
+                    lbl.Label.text = agent.Archetype == AgentArchetype.OmegaWardenBoss
+                        ? string.Format("[F] BACKDOOR STRIKE ({0})", agent.AgentId)
+                        : string.Format("[F] STEALTH TAKEDOWN ({0})", agent.AgentId);
                 }
                 else if (agent.IsEmpStunned)
                 {
@@ -409,7 +515,7 @@ namespace GoapSandbox.UI
             for (int i = 0; i < _terminals.Count && promptIdx < _worldPromptLabels.Count; i++)
             {
                 HackTerminal t = _terminals[i];
-                if (t == null || t.IsHacked || t.ProgressNormalized <= 0.01f) continue;
+                if (t == null || t.IsHacked || (!t.IsPlayerInRange && t.ProgressNormalized <= 0.01f)) continue;
 
                 if (TryWorldToCanvas(t.transform.position + Vector3.up * 1.65f, out Vector2 pos))
                 {
@@ -418,7 +524,10 @@ namespace GoapSandbox.UI
                     lbl.Rect.anchoredPosition = pos;
                     lbl.Background.color = new Color(0.06f, 0.24f, 0.16f, 0.92f);
                     lbl.Label.color = NeonGreen;
-                    lbl.Label.text = string.Format("HACKING TERMINAL {0}%", Mathf.RoundToInt(t.ProgressNormalized * 100f));
+                    int pct = Mathf.RoundToInt(t.ProgressNormalized * 100f);
+                    lbl.Label.text = t.IsPlayerInRange
+                        ? string.Format("HACK {0}%  |  [R] BREACH", pct)
+                        : string.Format("HACKING TERMINAL {0}%", pct);
                 }
             }
 
@@ -482,10 +591,84 @@ namespace GoapSandbox.UI
                 }
             }
 
+            for (int i = 0; i < _cameras.Count && promptIdx < _worldPromptLabels.Count; i++)
+            {
+                SecurityCamera cam = _cameras[i];
+                if (cam == null || cam.IsHacked) continue;
+                if (!cam.IsPlayerInHackRange && !cam.IsEmpDisabled) continue;
+
+                if (TryWorldToCanvas(cam.transform.position + Vector3.up * 2.65f, out Vector2 pos))
+                {
+                    FloatingLabel lbl = _worldPromptLabels[promptIdx++];
+                    lbl.Rect.gameObject.SetActive(true);
+                    lbl.Rect.anchoredPosition = pos;
+                    if (cam.IsPlayerInHackRange)
+                    {
+                        int pct = Mathf.RoundToInt(cam.HackProgressNormalized * 100f);
+                        lbl.Background.color = new Color(0.08f, 0.25f, 0.20f, 0.94f);
+                        lbl.Label.color = NeonGreen;
+                        lbl.Label.text = pct > 0 ? string.Format("HACKING CAM {0}%", pct) : "HOLD [E] HACK CAMERA";
+                    }
+                    else
+                    {
+                        lbl.Background.color = new Color(0.05f, 0.22f, 0.36f, 0.92f);
+                        lbl.Label.color = NeonCyan;
+                        lbl.Label.text = string.Format("CAM [EMP {0:0.0}s]", cam.EmpRemaining);
+                    }
+                }
+            }
+
+            for (int i = 0; i < _vents.Count && promptIdx < _worldPromptLabels.Count; i++)
+            {
+                CyberVent vent = _vents[i];
+                if (vent == null || !vent.IsPlayerInRange) continue;
+
+                if (TryWorldToCanvas(vent.transform.position + Vector3.up * 1.15f, out Vector2 pos))
+                {
+                    FloatingLabel lbl = _worldPromptLabels[promptIdx++];
+                    lbl.Rect.gameObject.SetActive(true);
+                    lbl.Rect.anchoredPosition = pos;
+                    lbl.Background.color = new Color(0.04f, 0.20f, 0.32f, 0.92f);
+                    lbl.Label.color = NeonCyan;
+                    lbl.Label.text = vent.IsOnCooldown
+                        ? string.Format("VENT COOLDOWN ({0:0.0}s)", vent.CooldownRemaining)
+                        : "[V] ENTER CYBER-VENT";
+                }
+            }
+
             for (int i = promptIdx; i < _worldPromptLabels.Count; i++)
             {
                 _worldPromptLabels[i].Rect.gameObject.SetActive(false);
             }
+        }
+
+        private void UpdateBossBar()
+        {
+            if (_bossBarRoot == null) return;
+
+            TacticalGoapAgent boss = null;
+            for (int i = 0; i < _agents.Count; i++)
+            {
+                TacticalGoapAgent ag = _agents[i];
+                if (ag != null && !ag.IsNeutralized && ag.Archetype == AgentArchetype.OmegaWardenBoss)
+                {
+                    boss = ag;
+                    break;
+                }
+            }
+
+            if (boss == null)
+            {
+                _bossBarRoot.SetActive(false);
+                return;
+            }
+
+            _bossBarRoot.SetActive(true);
+            _bossBarTitle.text = boss.IsBossPhaseTwo
+                ? string.Format("{0}  //  PHASE 2 OVERDRIVE", boss.AgentId)
+                : string.Format("{0}  //  CITADEL WARDEN", boss.AgentId);
+            _bossShieldFill.rectTransform.anchorMax = new Vector2(Mathf.Clamp01(boss.Shield / Mathf.Max(1f, boss.MaxShield)), 1f);
+            _bossHpFill.rectTransform.anchorMax = new Vector2(Mathf.Clamp01(boss.Health / Mathf.Max(1f, boss.MaxHealth)), 1f);
         }
 
         private bool TryWorldToCanvas(Vector3 worldPos, out Vector2 anchoredPos)
@@ -504,33 +687,78 @@ namespace GoapSandbox.UI
         private void ShowEndScreen(bool victory)
         {
             _endModal.SetActive(true);
-            _endTitleText.text = victory ? "SECTOR CLEARED" : "MISSION FAILED";
+            _endTitleText.text = _levelManager.IsEndlessMode
+                ? (victory ? string.Format("ENDLESS WAVE {0:00} CLEARED", _levelManager.EndlessWave) : "ENDLESS RUN TERMINATED")
+                : (victory ? "SECTOR CLEARED" : "MISSION FAILED");
             _endTitleText.color = victory ? NeonGreen : NeonMagenta;
             _endRankText.text = string.Format("RANK {0}", _levelManager.FinalRank);
             _endRankText.color = _levelManager.FinalRank == "S" ? NeonCyan : (victory ? NeonGreen : NeonMagenta);
 
+            string medals = _levelManager.EarnedMedals.Count > 0
+                ? string.Join(" · ", _levelManager.EarnedMedals)
+                : "NONE";
+
+            string endlessLine = _levelManager.IsEndlessMode
+                ? string.Format("   |   RUN TOTAL: {0}", _levelManager.EndlessTotalScore)
+                : string.Empty;
+
             _endStatsText.text = string.Format(
-                "SCORE: {0}\nTIME: {1:0.0}s   |   DETECTIONS: {2}\nSTEALTH TAKEDOWNS: {3}   |   TURRETS HACKED: {4}",
+                "SCORE: {0}{6}\nTIME: {1:0.0}s   |   DETECTIONS: {2}   |   TAKEDOWNS: {3}\nTURRETS/CAMS/DOORS: {4}/{5}/{7}   |   BREACHES: {8}\nMEDALS: {9}",
                 _levelManager.FinalScore,
                 _levelManager.ElapsedTime,
                 _levelManager.TimesDetected,
                 _levelManager.TakedownsCount,
-                _levelManager.TurretsHackedCount);
+                _levelManager.TurretsHackedCount,
+                _levelManager.CamerasHackedCount,
+                endlessLine,
+                _levelManager.DoorsHackedCount,
+                _levelManager.BreachWinsCount,
+                medals);
 
             _nextSectorBtn.SetActive(victory);
             if (victory)
             {
-                _nextSectorBtnText.text = _levelManager.CurrentSector < _levelManager.MaxSectors ? "NEXT SECTOR" : "RESTART CAMPAIGN";
+                _nextSectorBtnText.text = _levelManager.IsEndlessMode
+                    ? "NEXT WAVE"
+                    : (_levelManager.CurrentSector < _levelManager.MaxSectors ? "NEXT SECTOR" : "RESTART CAMPAIGN");
             }
         }
 
         private void RunBenchmarkAndShowModal()
         {
-            List<BenchmarkTierResult> results = GoapBenchmarkRunner.RunSuite(new int[] { 5, 10, 25, 50 }, 50);
+            _lastBenchResults = GoapBenchmarkRunner.RunSuite(new int[] { 5, 10, 25, 50 }, 50);
             _benchmarkBodyText.text =
                 "Pure C# A* Planner Benchmark (50 ticks/agent across Guard, Drone & Heavy archetypes):\n\n" +
-                GoapBenchmarkRunner.FormatCompactSummary(results);
+                GoapBenchmarkRunner.FormatCompactSummary(_lastBenchResults);
+            if (_benchStatusText != null) _benchStatusText.text = "Ready to export CSV or JSON telemetry.";
             _benchmarkModal.SetActive(true);
+        }
+
+        private void ExportModalTelemetry(bool csv)
+        {
+            if (_lastBenchResults == null || _lastBenchResults.Count == 0)
+            {
+                _lastBenchResults = GoapBenchmarkRunner.RunSuite(new int[] { 5, 10, 25, 50 }, 50);
+            }
+
+            string payload = csv ? GoapBenchmarkRunner.ExportCsv(_lastBenchResults) : GoapBenchmarkRunner.ExportJson(_lastBenchResults);
+            GUIUtility.systemCopyBuffer = payload;
+            string savedMsg = "Copied " + (csv ? "CSV" : "JSON") + " to clipboard.";
+
+#if !UNITY_WEBGL
+            try
+            {
+                string fileName = csv ? "goap_benchmark.csv" : "goap_benchmark.json";
+                string path = System.IO.Path.Combine(Application.persistentDataPath, fileName);
+                System.IO.File.WriteAllText(path, payload);
+                savedMsg = (csv ? "CSV" : "JSON") + " copied & saved: " + path;
+            }
+            catch (Exception ex)
+            {
+                savedMsg = "Clipboard ok; file write failed: " + ex.Message;
+            }
+#endif
+            if (_benchStatusText != null) _benchStatusText.text = savedMsg;
         }
 
         private void ToggleInspector(bool visible)
@@ -594,10 +822,30 @@ namespace GoapSandbox.UI
             wlRect.offsetMax = Vector2.zero;
 
             BuildMissionBanner(canvasObj.transform);
+            BuildBossBar(canvasObj.transform);
             BuildNetrunnerBar(canvasObj.transform);
             BuildInspectorPanel(canvasObj.transform);
+            BuildAiLabPanel(canvasObj.transform);
             BuildBenchmarkModal(canvasObj.transform);
             BuildEndScreenModal(canvasObj.transform);
+
+            _minimap = gameObject.AddComponent<TacticalMinimapUI>();
+            _minimap.Build(canvasObj.transform, _font);
+
+            _searchGraph = gameObject.AddComponent<GoapSearchGraphUI>();
+            _searchGraph.Build(canvasObj.transform, _font);
+
+            _breachUi = gameObject.AddComponent<BreachProtocolUI>();
+            _breachUi.Build(canvasObj.transform, _font);
+        }
+
+        private void BuildBossBar(Transform parent)
+        {
+            _bossBarRoot = CreatePanel("BossBar", parent, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -18f), new Vector2(520f, 64f), BgDark, NeonMagenta);
+            _bossBarTitle = CreateText("BossTitle", _bossBarRoot.transform, new Vector2(16f, -6f), new Vector2(488f, 22f), 14, FontStyle.Bold, NeonMagenta, TextAnchor.MiddleCenter);
+            CreateFillBar(_bossBarRoot.transform, new Vector2(16f, -30f), new Vector2(488f, 11f), new Color(0.04f, 0.14f, 0.22f, 1f), NeonCyan, out _bossShieldFill, out UnityEngine.UI.Text _);
+            CreateFillBar(_bossBarRoot.transform, new Vector2(16f, -44f), new Vector2(488f, 12f), new Color(0.24f, 0.05f, 0.12f, 1f), NeonMagenta, out _bossHpFill, out UnityEngine.UI.Text _);
+            _bossBarRoot.SetActive(false);
         }
 
         private void BuildMissionBanner(Transform parent)
@@ -625,7 +873,7 @@ namespace GoapSandbox.UI
             _empSlot = CreateAbilitySlot(panel.transform, 198f, "[Q] EMP", "READY (35 NRG)", NeonCyan, Resources.Load<Texture2D>("Art/icon_emp"));
             _cloakSlot = CreateAbilitySlot(panel.transform, 376f, "[C] CLOAK", "READY", NeonCyan, Resources.Load<Texture2D>("Art/icon_cloak"));
             _takedownSlot = CreateAbilitySlot(panel.transform, 554f, "[F] CUT", "BEHIND / EMP", NeonAmber, Resources.Load<Texture2D>("Art/icon_takedown"));
-            _interactSlot = CreateAbilitySlot(panel.transform, 732f, "[LMB] PING", "[E] HACK", TextLight, Resources.Load<Texture2D>("Art/icon_ping"));
+            _interactSlot = CreateAbilitySlot(panel.transform, 732f, "[G] EMP MINE", "READY (25 NRG)", TextLight, Resources.Load<Texture2D>("Art/icon_ping"));
         }
 
         private static void UpdateSlotVisual(AbilitySlotUI slot, bool isReady, bool isActive, string status, Color accentColor)
@@ -647,7 +895,7 @@ namespace GoapSandbox.UI
             _inspectorShowBtn = CreateButton("ShowInspectorBtn", parent, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, -20f), new Vector2(230f, 36f), "SHOW GOAP INSPECTOR [TAB]", BgDark, NeonCyan, () => ToggleInspector(true));
             _inspectorShowBtn.SetActive(false);
 
-            _inspectorPanel = CreatePanel("GoapInspectorPanel", parent, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, -20f), new Vector2(455f, 700f), BgDark, NeonCyan);
+            _inspectorPanel = CreatePanel("GoapInspectorPanel", parent, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, -20f), new Vector2(455f, 750f), BgDark, NeonCyan);
             CreateText("InspectorTitle", _inspectorPanel.transform, new Vector2(14f, -10f), new Vector2(320f, 28f), 18, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft).text = "GOAP A* LIVE INSPECTOR";
 
             CreateButton("HideBtn", _inspectorPanel.transform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-12f, -10f), new Vector2(92f, 28f), "HIDE [TAB]", BgCard, TextLight, () => ToggleInspector(false));
@@ -659,6 +907,12 @@ namespace GoapSandbox.UI
             _autoWanderBtnText = autoBtn.GetComponentInChildren<UnityEngine.UI.Text>();
 
             CreateButton("BenchmarkBtn", _inspectorPanel.transform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(214f, -46f), new Vector2(226f, 30f), "RUN A* BENCHMARK", new Color(0.08f, 0.24f, 0.30f, 1f), NeonCyan, RunBenchmarkAndShowModal);
+
+            CreateButton("GraphBtn", _inspectorPanel.transform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(14f, -82f), new Vector2(208f, 28f), "A* SEARCH TREE [H]", new Color(0.07f, 0.22f, 0.16f, 1f), NeonGreen, () => _searchGraph?.Toggle());
+            CreateButton("AiLabBtn", _inspectorPanel.transform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(232f, -82f), new Vector2(208f, 28f), "AI SANDBOX LAB [L]", new Color(0.24f, 0.12f, 0.22f, 1f), NeonMagenta, () =>
+            {
+                if (_aiLabPanel != null) _aiLabPanel.SetActive(!_aiLabPanel.activeSelf);
+            });
         }
 
         private void RebuildInspectorAgentCards()
@@ -669,8 +923,8 @@ namespace GoapSandbox.UI
             }
             _agentCards.Clear();
 
-            float y = -88f;
-            for (int i = 0; i < _agents.Count; i++)
+            float y = -118f;
+            for (int i = 0; i < _agents.Count && i < 4; i++)
             {
                 TacticalGoapAgent agent = _agents[i];
                 if (agent == null) continue;
@@ -698,9 +952,9 @@ namespace GoapSandbox.UI
             {
                 _agentLabels.Add(CreateFloatingLabel("AgentLabel_" + _agentLabels.Count, worldLayer, new Vector2(210f, 40f), 12));
             }
-            while (_worldPromptLabels.Count < 8)
+            while (_worldPromptLabels.Count < 14)
             {
-                _worldPromptLabels.Add(CreateFloatingLabel("PromptLabel_" + _worldPromptLabels.Count, worldLayer, new Vector2(210f, 28f), 13));
+                _worldPromptLabels.Add(CreateFloatingLabel("PromptLabel_" + _worldPromptLabels.Count, worldLayer, new Vector2(236f, 28f), 12));
             }
         }
 
@@ -720,21 +974,137 @@ namespace GoapSandbox.UI
             return new FloatingLabel { Rect = rect, Background = bg, Label = text };
         }
 
+        private void BuildAiLabPanel(Transform parent)
+        {
+            _aiLabPanel = CreatePanel("AiSandboxLab", parent, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-20f, -160f), new Vector2(420f, 340f), BgDark, NeonMagenta);
+            CreateText("LabTitle", _aiLabPanel.transform, new Vector2(14f, -10f), new Vector2(290f, 26f), 16, FontStyle.Bold, NeonMagenta, TextAnchor.MiddleLeft).text = "AI SANDBOX LAB [L]";
+            CreateButton("CloseLab", _aiLabPanel.transform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-12f, -10f), new Vector2(82f, 26f), "CLOSE", BgCard, TextLight, () => _aiLabPanel.SetActive(false));
+
+            CreateText("SpawnHdr", _aiLabPanel.transform, new Vector2(14f, -44f), new Vector2(390f, 20f), 12, FontStyle.Bold, TextMuted, TextAnchor.MiddleLeft).text = "SPAWN LIVE UNIT INTO ARENA:";
+            CreateButton("SpGuard", _aiLabPanel.transform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(14f, -68f), new Vector2(92f, 30f), "+ GUARD", BgCard, NeonCyan, () => _onSpawnUnit?.Invoke(AgentArchetype.StandardGuard));
+            CreateButton("SpDrone", _aiLabPanel.transform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(114f, -68f), new Vector2(92f, 30f), "+ DRONE", BgCard, NeonAmber, () => _onSpawnUnit?.Invoke(AgentArchetype.DroneScout));
+            CreateButton("SpHeavy", _aiLabPanel.transform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(214f, -68f), new Vector2(92f, 30f), "+ HEAVY", BgCard, TextLight, () => _onSpawnUnit?.Invoke(AgentArchetype.HeavyEnforcer));
+            CreateButton("SpBoss", _aiLabPanel.transform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(314f, -68f), new Vector2(92f, 30f), "+ BOSS", new Color(0.30f, 0.08f, 0.20f, 1f), NeonMagenta, () => _onSpawnUnit?.Invoke(AgentArchetype.OmegaWardenBoss));
+
+            CreateText("WeightsHdr", _aiLabPanel.transform, new Vector2(14f, -112f), new Vector2(390f, 20f), 12, FontStyle.Bold, TextMuted, TextAnchor.MiddleLeft).text = "LIVE GOAP GOAL PRIORITY WEIGHTS:";
+
+            _surviveSlider = CreateLabSlider(_aiLabPanel.transform, -140f, "Survive", GoapWeightConfig.SurviveWeight, out _surviveValTxt, v =>
+            {
+                GoapWeightConfig.SurviveWeight = v;
+                _surviveValTxt.text = v.ToString("0.0x");
+            });
+            _combatSlider = CreateLabSlider(_aiLabPanel.transform, -186f, "Combat/Alarm", GoapWeightConfig.CombatWeight, out _combatValTxt, v =>
+            {
+                GoapWeightConfig.CombatWeight = v;
+                _combatValTxt.text = v.ToString("0.0x");
+            });
+            _investigateSlider = CreateLabSlider(_aiLabPanel.transform, -232f, "Investigate", GoapWeightConfig.InvestigateWeight, out _investigateValTxt, v =>
+            {
+                GoapWeightConfig.InvestigateWeight = v;
+                _investigateValTxt.text = v.ToString("0.0x");
+            });
+
+            CreateButton("ResetWBtn", _aiLabPanel.transform, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(14f, 14f), new Vector2(188f, 34f), "RESET WEIGHTS", BgCard, TextLight, () =>
+            {
+                GoapWeightConfig.Reset();
+                _surviveSlider.SetValueWithoutNotify(1f);
+                _combatSlider.SetValueWithoutNotify(1f);
+                _investigateSlider.SetValueWithoutNotify(1f);
+                _surviveValTxt.text = "1.0x";
+                _combatValTxt.text = "1.0x";
+                _investigateValTxt.text = "1.0x";
+                ReplanAllActiveAgents();
+            });
+
+            CreateButton("ReplanAllBtn", _aiLabPanel.transform, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-14f, 14f), new Vector2(188f, 34f), "REPLAN ALL AGENTS", new Color(0.08f, 0.28f, 0.22f, 1f), NeonGreen, ReplanAllActiveAgents);
+            _aiLabPanel.SetActive(false);
+        }
+
+        private void ReplanAllActiveAgents()
+        {
+            for (int i = 0; i < _agents.Count; i++)
+            {
+                if (_agents[i] != null && !_agents[i].IsNeutralized) _agents[i].ForceReplan();
+            }
+        }
+
+        private UnityEngine.UI.Slider CreateLabSlider(Transform parent, float y, string label, float initialVal, out UnityEngine.UI.Text valTxt, UnityEngine.Events.UnityAction<float> onChanged)
+        {
+            CreateText("Lbl_" + label, parent, new Vector2(14f, y), new Vector2(124f, 28f), 13, FontStyle.Bold, TextLight, TextAnchor.MiddleLeft).text = label;
+            valTxt = CreateText("Val_" + label, parent, new Vector2(348f, y), new Vector2(58f, 28f), 13, FontStyle.Bold, NeonCyan, TextAnchor.MiddleRight);
+            valTxt.text = initialVal.ToString("0.0x");
+
+            GameObject root = new GameObject("Slider_" + label);
+            root.transform.SetParent(parent, false);
+            RectTransform rt = root.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0f, 1f);
+            rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.anchoredPosition = new Vector2(142f, y - 2f);
+            rt.sizeDelta = new Vector2(196f, 24f);
+
+            GameObject bg = new GameObject("Bg");
+            bg.transform.SetParent(root.transform, false);
+            RectTransform bgRt = bg.AddComponent<RectTransform>();
+            bgRt.anchorMin = new Vector2(0f, 0.3f);
+            bgRt.anchorMax = new Vector2(1f, 0.7f);
+            bgRt.offsetMin = Vector2.zero;
+            bgRt.offsetMax = Vector2.zero;
+            bg.AddComponent<UnityEngine.UI.Image>().color = new Color(0.04f, 0.10f, 0.16f, 1f);
+
+            GameObject fillArea = new GameObject("FillArea");
+            fillArea.transform.SetParent(root.transform, false);
+            RectTransform faRt = fillArea.AddComponent<RectTransform>();
+            faRt.anchorMin = new Vector2(0f, 0.3f);
+            faRt.anchorMax = new Vector2(1f, 0.7f);
+            faRt.offsetMin = Vector2.zero;
+            faRt.offsetMax = Vector2.zero;
+
+            GameObject fill = new GameObject("Fill");
+            fill.transform.SetParent(fillArea.transform, false);
+            RectTransform fRt = fill.AddComponent<RectTransform>();
+            fRt.anchorMin = Vector2.zero;
+            fRt.anchorMax = Vector2.one;
+            fRt.offsetMin = Vector2.zero;
+            fRt.offsetMax = Vector2.zero;
+            fill.AddComponent<UnityEngine.UI.Image>().color = NeonCyan;
+
+            GameObject handle = new GameObject("Handle");
+            handle.transform.SetParent(root.transform, false);
+            RectTransform hRt = handle.AddComponent<RectTransform>();
+            hRt.sizeDelta = new Vector2(14f, 22f);
+            UnityEngine.UI.Image hImg = handle.AddComponent<UnityEngine.UI.Image>();
+            hImg.color = Color.white;
+
+            UnityEngine.UI.Slider s = root.AddComponent<UnityEngine.UI.Slider>();
+            s.fillRect = fRt;
+            s.handleRect = hRt;
+            s.targetGraphic = hImg;
+            s.minValue = 0.2f;
+            s.maxValue = 2.5f;
+            s.value = initialVal;
+            s.onValueChanged.AddListener(onChanged);
+            return s;
+        }
+
         private void BuildBenchmarkModal(Transform parent)
         {
-            _benchmarkModal = CreatePanel("BenchmarkModal", parent, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(780f, 340f), new Color(0.03f, 0.05f, 0.10f, 0.96f), NeonCyan);
+            _benchmarkModal = CreatePanel("BenchmarkModal", parent, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(780f, 380f), new Color(0.03f, 0.05f, 0.10f, 0.96f), NeonCyan);
             CreateText("BenchTitle", _benchmarkModal.transform, new Vector2(20f, -14f), new Vector2(600f, 32f), 22, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft).text = "GOAP A* PLANNER — EMPIRICAL BENCHMARK SUITE";
-            _benchmarkBodyText = CreateText("BenchBody", _benchmarkModal.transform, new Vector2(20f, -58f), new Vector2(740f, 210f), 16, FontStyle.Normal, TextLight, TextAnchor.UpperLeft);
-            CreateButton("CloseBenchBtn", _benchmarkModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 18f), new Vector2(180f, 38f), "CLOSE", BgCard, NeonCyan, () => _benchmarkModal.SetActive(false));
+            _benchmarkBodyText = CreateText("BenchBody", _benchmarkModal.transform, new Vector2(20f, -58f), new Vector2(740f, 200f), 16, FontStyle.Normal, TextLight, TextAnchor.UpperLeft);
+            _benchStatusText = CreateText("BenchStatus", _benchmarkModal.transform, new Vector2(20f, -270f), new Vector2(740f, 30f), 13, FontStyle.Bold, NeonGreen, TextAnchor.MiddleLeft);
+            CreateButton("ExportCsvBtn", _benchmarkModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(-200f, 18f), new Vector2(180f, 38f), "EXPORT CSV", BgCard, NeonAmber, () => ExportModalTelemetry(true));
+            CreateButton("ExportJsonBtn", _benchmarkModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 18f), new Vector2(180f, 38f), "EXPORT JSON", BgCard, NeonGreen, () => ExportModalTelemetry(false));
+            CreateButton("CloseBenchBtn", _benchmarkModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(200f, 18f), new Vector2(180f, 38f), "CLOSE", BgCard, NeonCyan, () => _benchmarkModal.SetActive(false));
             _benchmarkModal.SetActive(false);
         }
 
         private void BuildEndScreenModal(Transform parent)
         {
-            _endModal = CreatePanel("EndScreenModal", parent, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(660f, 350f), new Color(0.03f, 0.05f, 0.10f, 0.96f), NeonGreen);
-            _endTitleText = CreateText("EndTitle", _endModal.transform, new Vector2(20f, -20f), new Vector2(620f, 40f), 28, FontStyle.Bold, NeonGreen, TextAnchor.MiddleCenter);
-            _endRankText = CreateText("EndRank", _endModal.transform, new Vector2(20f, -72f), new Vector2(620f, 54f), 42, FontStyle.Bold, NeonCyan, TextAnchor.MiddleCenter);
-            _endStatsText = CreateText("EndStats", _endModal.transform, new Vector2(24f, -140f), new Vector2(612f, 100f), 17, FontStyle.Normal, TextLight, TextAnchor.MiddleCenter);
+            _endModal = CreatePanel("EndScreenModal", parent, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(680f, 390f), new Color(0.03f, 0.05f, 0.10f, 0.96f), NeonGreen);
+            _endTitleText = CreateText("EndTitle", _endModal.transform, new Vector2(20f, -20f), new Vector2(640f, 40f), 28, FontStyle.Bold, NeonGreen, TextAnchor.MiddleCenter);
+            _endRankText = CreateText("EndRank", _endModal.transform, new Vector2(20f, -72f), new Vector2(640f, 54f), 42, FontStyle.Bold, NeonCyan, TextAnchor.MiddleCenter);
+            _endStatsText = CreateText("EndStats", _endModal.transform, new Vector2(24f, -140f), new Vector2(632f, 140f), 16, FontStyle.Normal, TextLight, TextAnchor.MiddleCenter);
 
             CreateButton("MainMenuBtn", _endModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(-210f, 26f), new Vector2(180f, 44f), "MAIN MENU", BgCard, NeonCyan, () => _levelManager?.ReturnToMainMenu());
             CreateButton("RetryBtn", _endModal.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 26f), new Vector2(180f, 44f), "RETRY SECTOR", BgCard, TextLight, () => _levelManager?.RetrySector());
@@ -954,6 +1324,7 @@ namespace GoapSandbox.UI
             {
                 case AgentArchetype.DroneScout: return "DRONE";
                 case AgentArchetype.HeavyEnforcer: return "HEAVY";
+                case AgentArchetype.OmegaWardenBoss: return "BOSS";
                 default: return "GUARD";
             }
         }

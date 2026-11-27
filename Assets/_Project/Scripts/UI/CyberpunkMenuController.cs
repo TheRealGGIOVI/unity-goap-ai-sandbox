@@ -69,14 +69,17 @@ namespace GoapSandbox.UI
         private UnityEngine.UI.Text _toastText;
         private float _toastTimer;
 
-        // Difficulty & Sector Cards
+        // Difficulty, Mutators & Sector Cards
         private readonly UnityEngine.UI.Image[] _diffBtnBgs = new UnityEngine.UI.Image[3];
+        private readonly UnityEngine.UI.Image[] _mutBtnBgs = new UnityEngine.UI.Image[3];
         private UnityEngine.UI.Text _diffDescText;
         private readonly List<SectorCardUI> _sectorCards = new List<SectorCardUI>();
+        private UnityEngine.UI.Text _endlessBestText;
 
         // Benchmark Lab
         private readonly List<BenchmarkRowUI> _benchRows = new List<BenchmarkRowUI>();
         private UnityEngine.UI.Text _benchSummaryText;
+        private List<BenchmarkTierResult> _lastBenchResults;
 
         // Main Menu Settings Controls
         private UnityEngine.UI.Slider _sfxSlider;
@@ -209,13 +212,45 @@ namespace GoapSandbox.UI
                 SectorCardUI card = _sectorCards[i];
                 string rank = GameSettings.GetBestRank(card.Sector);
                 int score = GameSettings.GetBestScore(card.Sector);
+                float bestTime = GameSettings.GetBestTime(card.Sector);
 
                 card.RankBadge.text = rank;
                 card.RankBadge.color = rank == "S" ? NeonCyan : (rank == "A" ? NeonGreen : (rank == "B" ? NeonAmber : (rank == "C" ? NeonMagenta : TextMuted)));
-                card.BestScoreText.text = score > 0 ? string.Format("BEST: {0} PTS", score) : "NOT CLEARED";
+                card.BestScoreText.text = score > 0
+                    ? (bestTime > 0f ? string.Format("BEST: {0} PTS   |   PB: {1:0.0}s", score, bestTime) : string.Format("BEST: {0} PTS", score))
+                    : "NOT CLEARED";
+            }
+
+            if (_endlessBestText != null)
+            {
+                _endlessBestText.text = GameSettings.EndlessBestWave > 0
+                    ? string.Format("ENDLESS RECORD: WAVE {0:00}  |  BEST SCORE: {1}", GameSettings.EndlessBestWave, GameSettings.EndlessBestScore)
+                    : "ENDLESS RECORD: NO RUNS YET  —  BOSS SURGE EVERY 3 WAVES";
             }
 
             RefreshDifficultyVisuals();
+            RefreshMutatorVisuals();
+        }
+
+        private void RefreshMutatorVisuals()
+        {
+            bool[] active = new bool[]
+            {
+                GameSettings.MutatorBlackout,
+                GameSettings.MutatorGhostProtocol,
+                GameSettings.MutatorSpeedrun
+            };
+            Color[] activeCols = new Color[]
+            {
+                new Color(0.10f, 0.28f, 0.42f, 1f),
+                new Color(0.38f, 0.10f, 0.20f, 1f),
+                new Color(0.10f, 0.32f, 0.20f, 1f)
+            };
+            for (int i = 0; i < _mutBtnBgs.Length; i++)
+            {
+                if (_mutBtnBgs[i] == null) continue;
+                _mutBtnBgs[i].color = active[i] ? activeCols[i] : BgBtnNormal;
+            }
         }
 
         private void RefreshDifficultyVisuals()
@@ -280,6 +315,7 @@ namespace GoapSandbox.UI
         private void RunMenuBenchmark()
         {
             List<BenchmarkTierResult> results = GoapBenchmarkRunner.RunSuite(new int[] { 5, 10, 25, 50 }, 50);
+            _lastBenchResults = results;
             double maxThroughput = 1.0;
             for (int i = 0; i < results.Count; i++)
             {
@@ -299,9 +335,41 @@ namespace GoapSandbox.UI
 
             if (_benchSummaryText != null)
             {
-                _benchSummaryText.text = "STATUS: Binary Min-Heap A* verified across StandardGuard, DroneScout & HeavyEnforcer archetypes.";
+                _benchSummaryText.text = "STATUS: Binary Min-Heap A* verified. Ready to export CSV or JSON telemetry.";
                 _benchSummaryText.color = NeonGreen;
             }
+        }
+
+        private void ExportMenuTelemetry(bool csv)
+        {
+            if (_lastBenchResults == null || _lastBenchResults.Count == 0)
+            {
+                RunMenuBenchmark();
+            }
+
+            string payload = csv ? GoapBenchmarkRunner.ExportCsv(_lastBenchResults) : GoapBenchmarkRunner.ExportJson(_lastBenchResults);
+            GUIUtility.systemCopyBuffer = payload;
+            string msg = "Copied " + (csv ? "CSV" : "JSON") + " benchmark telemetry to clipboard.";
+
+#if !UNITY_WEBGL
+            try
+            {
+                string fileName = csv ? "goap_benchmark.csv" : "goap_benchmark.json";
+                string path = System.IO.Path.Combine(Application.persistentDataPath, fileName);
+                System.IO.File.WriteAllText(path, payload);
+                msg = (csv ? "CSV" : "JSON") + " saved to " + path + " (and copied to clipboard)";
+            }
+            catch (Exception ex)
+            {
+                msg = "Clipboard ok; save failed: " + ex.Message;
+            }
+#endif
+            if (_benchSummaryText != null)
+            {
+                _benchSummaryText.text = msg;
+                _benchSummaryText.color = NeonCyan;
+            }
+            ShowToast(msg);
         }
 
         private void ShowToast(string msg)
@@ -420,23 +488,24 @@ namespace GoapSandbox.UI
             _titlePulseLine.raycastTarget = false;
 
             CreateText("StatusPill", leftRail.transform, new Vector2(48f, -204f), new Vector2(560f, 26f), 13, FontStyle.Bold, TextMuted, TextAnchor.MiddleLeft).text =
-                "● PLANNER: MIN-HEAP A*   |   4 SECTORS   |   RUNTIME NAVMESH";
+                "● PLANNER: MIN-HEAP A*   |   5 SECTORS + ENDLESS   |   BOSS AI";
 
-            // 6 Navigation Buttons
-            float btnY = -280f;
-            float btnStep = 76f;
-            CreateCyberButton("BtnDeploy", leftRail.transform, new Vector2(48f, btnY), new Vector2(540f, 60f), "▶  DEPLOY MISSION (SECTOR 01)", NeonGreen, new Color(0.06f, 0.24f, 0.16f, 0.96f), new Color(0.10f, 0.36f, 0.24f, 1f), () => _levelManager?.StartSector(1), 18);
-            CreateCyberButton("BtnSectors", leftRail.transform, new Vector2(48f, btnY - btnStep), new Vector2(540f, 58f), "◈  SECTOR SELECT  (4 SECTORS)", NeonCyan, BgBtnNormal, BgBtnHover, () => SwitchTab(MenuTab.Sectors), 17);
-            CreateCyberButton("BtnBench", leftRail.transform, new Vector2(48f, btnY - btnStep * 2), new Vector2(540f, 58f), "⚡  A* BENCHMARK LAB", NeonAmber, BgBtnNormal, BgBtnHover, () => SwitchTab(MenuTab.Benchmark), 17);
-            CreateCyberButton("BtnCodex", leftRail.transform, new Vector2(48f, btnY - btnStep * 3), new Vector2(540f, 58f), "◉  CONTROLS & AI CODEX", NeonCyan, BgBtnNormal, BgBtnHover, () => SwitchTab(MenuTab.Codex), 17);
-            CreateCyberButton("BtnSettings", leftRail.transform, new Vector2(48f, btnY - btnStep * 4), new Vector2(540f, 58f), "⚙  SETTINGS", NeonCyan, BgBtnNormal, BgBtnHover, () => SwitchTab(MenuTab.Settings), 17);
-            CreateCyberButton("BtnExit", leftRail.transform, new Vector2(48f, btnY - btnStep * 5), new Vector2(540f, 54f), "✕  EXIT", NeonMagenta, new Color(0.18f, 0.06f, 0.10f, 0.92f), new Color(0.32f, 0.10f, 0.16f, 0.98f), () =>
+            // 7 Navigation Buttons
+            float btnY = -248f;
+            float btnStep = 66f;
+            CreateCyberButton("BtnDeploy", leftRail.transform, new Vector2(48f, btnY), new Vector2(540f, 54f), "▶  DEPLOY MISSION (SECTOR 01)", NeonGreen, new Color(0.06f, 0.24f, 0.16f, 0.96f), new Color(0.10f, 0.36f, 0.24f, 1f), () => _levelManager?.StartSector(1), 17);
+            CreateCyberButton("BtnSectors", leftRail.transform, new Vector2(48f, btnY - btnStep), new Vector2(540f, 54f), "◈  CAMPAIGN & MUTATORS (5 SECTORS)", NeonCyan, BgBtnNormal, BgBtnHover, () => SwitchTab(MenuTab.Sectors), 16);
+            CreateCyberButton("BtnEndless", leftRail.transform, new Vector2(48f, btnY - btnStep * 2), new Vector2(540f, 54f), "∞  ENDLESS GRID MODE", NeonMagenta, new Color(0.18f, 0.06f, 0.16f, 0.94f), new Color(0.32f, 0.10f, 0.26f, 1f), () => _levelManager?.StartEndlessMode(), 16);
+            CreateCyberButton("BtnBench", leftRail.transform, new Vector2(48f, btnY - btnStep * 3), new Vector2(540f, 54f), "⚡  A* BENCHMARK & TELEMETRY", NeonAmber, BgBtnNormal, BgBtnHover, () => SwitchTab(MenuTab.Benchmark), 16);
+            CreateCyberButton("BtnCodex", leftRail.transform, new Vector2(48f, btnY - btnStep * 4), new Vector2(540f, 54f), "◉  CONTROLS & AI CODEX", NeonCyan, BgBtnNormal, BgBtnHover, () => SwitchTab(MenuTab.Codex), 16);
+            CreateCyberButton("BtnSettings", leftRail.transform, new Vector2(48f, btnY - btnStep * 5), new Vector2(540f, 54f), "⚙  SETTINGS", NeonCyan, BgBtnNormal, BgBtnHover, () => SwitchTab(MenuTab.Settings), 16);
+            CreateCyberButton("BtnExit", leftRail.transform, new Vector2(48f, btnY - btnStep * 6), new Vector2(540f, 50f), "✕  EXIT", NeonMagenta, new Color(0.18f, 0.06f, 0.10f, 0.92f), new Color(0.32f, 0.10f, 0.16f, 0.98f), () =>
             {
                 Application.Quit();
                 ShowToast("Session active in Unity Editor / WebGL — stop Play or close tab to exit.");
-            }, 16);
+            }, 15);
 
-            _toastText = CreateText("ToastText", leftRail.transform, new Vector2(48f, -770f), new Vector2(560f, 44f), 14, FontStyle.Bold, NeonAmber, TextAnchor.MiddleLeft);
+            _toastText = CreateText("ToastText", leftRail.transform, new Vector2(48f, -722f), new Vector2(560f, 44f), 14, FontStyle.Bold, NeonAmber, TextAnchor.MiddleLeft);
             CreateText("FooterCredit", leftRail.transform, new Vector2(48f, -1010f), new Vector2(560f, 28f), 13, FontStyle.Normal, TextMuted, TextAnchor.MiddleLeft).text =
                 "ITU MSc Games Tech Track Portfolio  ·  BSc AI & Computing";
 
@@ -453,62 +522,94 @@ namespace GoapSandbox.UI
         {
             GameObject root = CreateTabContainer("TabSectors", parent);
 
-            CreateText("Heading", root.transform, new Vector2(32f, -24f), new Vector2(900f, 36f), 26, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft).text =
-                "MISSION DOSSIER  //  SELECT SECTOR & DIFFICULTY";
+            CreateText("Heading", root.transform, new Vector2(32f, -20f), new Vector2(900f, 34f), 24, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft).text =
+                "MISSION DOSSIER  //  SECTORS, DIFFICULTY & MUTATORS";
 
-            // Difficulty Selector Bar
-            CreateText("DiffLabel", root.transform, new Vector2(32f, -74f), new Vector2(180f, 32f), 15, FontStyle.Bold, TextLight, TextAnchor.MiddleLeft).text = "DIFFICULTY:";
+            // Difficulty Selector + Mutator Toggles Bar
+            CreateText("DiffLabel", root.transform, new Vector2(32f, -68f), new Vector2(124f, 32f), 14, FontStyle.Bold, TextLight, TextAnchor.MiddleLeft).text = "DIFFICULTY:";
             string[] diffNames = new string[] { "SCOUT", "OPERATIVE", "NETRUNNER" };
             for (int i = 0; i < 3; i++)
             {
                 int idx = i;
-                GameObject dBtn = CreateCyberButton("Diff_" + diffNames[i], root.transform, new Vector2(190f + i * 200f, -70f), new Vector2(186f, 40f), diffNames[i], i == 2 ? NeonMagenta : (i == 0 ? NeonGreen : NeonCyan), BgBtnNormal, BgBtnHover, () =>
+                GameObject dBtn = CreateCyberButton("Diff_" + diffNames[i], root.transform, new Vector2(158f + i * 144f, -64f), new Vector2(136f, 38f), diffNames[i], i == 2 ? NeonMagenta : (i == 0 ? NeonGreen : NeonCyan), BgBtnNormal, BgBtnHover, () =>
                 {
                     GameSettings.Difficulty = (DifficultyLevel)idx;
                     RefreshDifficultyVisuals();
-                }, 14);
+                }, 13);
                 _diffBtnBgs[i] = dBtn.GetComponent<UnityEngine.UI.Image>();
             }
-            _diffDescText = CreateText("DiffDesc", root.transform, new Vector2(32f, -118f), new Vector2(1060f, 26f), 14, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft);
 
-            // 4 Sector Cards
+            CreateText("MutLabel", root.transform, new Vector2(604f, -68f), new Vector2(102f, 32f), 14, FontStyle.Bold, NeonAmber, TextAnchor.MiddleLeft).text = "MUTATORS:";
+            GameObject mut0 = CreateCyberButton("Mut_Blackout", root.transform, new Vector2(708f, -64f), new Vector2(132f, 38f), "BLACKOUT", NeonCyan, BgBtnNormal, BgBtnHover, () =>
+            {
+                GameSettings.MutatorBlackout = !GameSettings.MutatorBlackout;
+                RefreshMutatorVisuals();
+            }, 12);
+            GameObject mut1 = CreateCyberButton("Mut_Ghost", root.transform, new Vector2(848f, -64f), new Vector2(132f, 38f), "GHOST 1-HIT", NeonMagenta, BgBtnNormal, BgBtnHover, () =>
+            {
+                GameSettings.MutatorGhostProtocol = !GameSettings.MutatorGhostProtocol;
+                RefreshMutatorVisuals();
+            }, 12);
+            GameObject mut2 = CreateCyberButton("Mut_Speedrun", root.transform, new Vector2(988f, -64f), new Vector2(136f, 38f), "SPEEDRUN", NeonGreen, BgBtnNormal, BgBtnHover, () =>
+            {
+                GameSettings.MutatorSpeedrun = !GameSettings.MutatorSpeedrun;
+                RefreshMutatorVisuals();
+            }, 12);
+            _mutBtnBgs[0] = mut0.GetComponent<UnityEngine.UI.Image>();
+            _mutBtnBgs[1] = mut1.GetComponent<UnityEngine.UI.Image>();
+            _mutBtnBgs[2] = mut2.GetComponent<UnityEngine.UI.Image>();
+
+            _diffDescText = CreateText("DiffDesc", root.transform, new Vector2(32f, -110f), new Vector2(1090f, 24f), 13, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft);
+
+            // 5 Campaign Sector Cards
             string[] titles = new string[]
             {
                 "SECTOR 01  //  RECON GRID",
                 "SECTOR 02  //  FIREWALL NEXUS",
                 "SECTOR 03  //  CORE LOCKDOWN",
-                "SECTOR 04  //  OMEGA VAULT"
+                "SECTOR 04  //  OMEGA VAULT",
+                "SECTOR 05  //  OMEGA CITADEL (BOSS)"
             };
             string[] briefs = new string[]
             {
-                "2 Standard Guards  ·  1 Security Turret  ·  2 Data Terminals\nIdeal entry run to master cover cones, decoy pings & stealth takedowns.",
-                "2 Standard Guards  ·  1 Cyber-Drone Scout  ·  2 Turrets  ·  3 Data Terminals\nScout Drone broadcasts global alarms across the sector if it locks onto you.",
-                "2 Guards  ·  1 Drone Scout  ·  1 Heavy Enforcer  ·  3 Turrets  ·  3 Data Terminals\nHeavy Enforcers take tactical cover before recharging shields. Use EMP & Cloak.",
-                "2 Guards  ·  2 Drone Scouts  ·  1 Heavy Enforcer  ·  3 Turrets  ·  4 Data Terminals\nMaximum security vault with dual aerial recon & crossfire turret lanes."
+                "2 Guards · 1 Turret · 1 Camera · 1 Laser Door · Cyber-Vent shortcut · 2 Terminals",
+                "2 Guards · 1 Drone Scout · 2 Turrets · 1 Camera · Firewall Laser Gate · 3 Terminals",
+                "2 Guards · 1 Drone · 1 Heavy Enforcer · 3 Turrets · 2 Cameras · Twin Doors · 3 Terminals",
+                "2 Guards · 2 Drones · 1 Heavy · 3 Turrets · 2 Cameras · Dual Vault Doors · 4 Terminals",
+                "BOSS: OMEGA-WARDEN (Multi-Phase GOAP + Drone Summon) + 2 Guards · 2 Turrets · 2 Cameras"
             };
-            Color[] accents = new Color[] { NeonCyan, NeonAmber, NeonMagenta, NeonGreen };
+            Color[] accents = new Color[] { NeonCyan, NeonAmber, NeonMagenta, NeonGreen, NeonMagenta };
 
             _sectorCards.Clear();
-            float cardY = -164f;
-            for (int s = 0; s < 4; s++)
+            float cardY = -146f;
+            for (int s = 0; s < 5; s++)
             {
                 int sectorNum = s + 1;
-                GameObject card = CreatePanel("SectorCard_" + sectorNum, root.transform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, cardY), new Vector2(-64f, 154f), BgCard, accents[s]);
+                GameObject card = CreatePanel("SectorCard_" + sectorNum, root.transform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, cardY), new Vector2(-64f, 100f), BgCard, accents[s]);
 
-                CreateText("Title", card.transform, new Vector2(22f, -14f), new Vector2(680f, 30f), 20, FontStyle.Bold, accents[s], TextAnchor.MiddleLeft).text = titles[s];
-                CreateText("Brief", card.transform, new Vector2(22f, -50f), new Vector2(690f, 54f), 14, FontStyle.Normal, TextLight, TextAnchor.UpperLeft).text = briefs[s];
+                CreateText("Title", card.transform, new Vector2(20f, -10f), new Vector2(720f, 26f), 18, FontStyle.Bold, accents[s], TextAnchor.MiddleLeft).text = titles[s];
+                CreateText("Brief", card.transform, new Vector2(20f, -38f), new Vector2(730f, 26f), 13, FontStyle.Normal, TextLight, TextAnchor.MiddleLeft).text = briefs[s];
 
-                UnityEngine.UI.Text bestScore = CreateText("BestScore", card.transform, new Vector2(22f, -114f), new Vector2(360f, 24f), 14, FontStyle.Bold, TextMuted, TextAnchor.MiddleLeft);
+                UnityEngine.UI.Text bestScore = CreateText("BestScore", card.transform, new Vector2(20f, -68f), new Vector2(560f, 22f), 13, FontStyle.Bold, TextMuted, TextAnchor.MiddleLeft);
 
-                GameObject rankBox = CreatePanel("RankBox", card.transform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-220f, 0f), new Vector2(96f, 96f), BgRail, null);
-                CreateText("RankCap", rankBox.transform, new Vector2(0f, -6f), new Vector2(96f, 20f), 11, FontStyle.Bold, TextMuted, TextAnchor.MiddleCenter).text = "BEST RANK";
-                UnityEngine.UI.Text rankVal = CreateText("RankVal", rankBox.transform, new Vector2(0f, -28f), new Vector2(96f, 60f), 40, FontStyle.Bold, NeonCyan, TextAnchor.MiddleCenter);
+                GameObject rankBox = CreatePanel("RankBox", card.transform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-196f, 0f), new Vector2(78f, 78f), BgRail, null);
+                CreateText("RankCap", rankBox.transform, new Vector2(0f, -4f), new Vector2(78f, 16f), 10, FontStyle.Bold, TextMuted, TextAnchor.MiddleCenter).text = "RANK";
+                UnityEngine.UI.Text rankVal = CreateText("RankVal", rankBox.transform, new Vector2(0f, -22f), new Vector2(78f, 48f), 32, FontStyle.Bold, NeonCyan, TextAnchor.MiddleCenter);
 
-                CreateCyberButton("LaunchBtn", card.transform, new Vector2(886f, -48f), new Vector2(180f, 58f), "LAUNCH ▶", accents[s], new Color(0.08f, 0.22f, 0.30f, 1f), BgBtnHover, () => _levelManager?.StartSector(sectorNum), 16);
+                CreateCyberButton("LaunchBtn", card.transform, new Vector2(912f, -24f), new Vector2(162f, 52f), "LAUNCH ▶", accents[s], new Color(0.08f, 0.22f, 0.30f, 1f), BgBtnHover, () => _levelManager?.StartSector(sectorNum), 15);
 
                 _sectorCards.Add(new SectorCardUI { Sector = sectorNum, RankBadge = rankVal, BestScoreText = bestScore });
-                cardY -= 170f;
+                cardY -= 110f;
             }
+
+            // Endless Grid Launch Card
+            GameObject endlessCard = CreatePanel("EndlessCard", root.transform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, cardY), new Vector2(-64f, 140f), new Color(0.10f, 0.06f, 0.16f, 0.95f), NeonAmber);
+            CreateText("EndlessTitle", endlessCard.transform, new Vector2(20f, -14f), new Vector2(740f, 30f), 21, FontStyle.Bold, NeonAmber, TextAnchor.MiddleLeft).text =
+                "∞  ENDLESS GRID  //  PROCEDURAL INFINITE INFILTRATION";
+            CreateText("EndlessDesc", endlessCard.transform, new Vector2(20f, -48f), new Vector2(760f, 42f), 14, FontStyle.Normal, TextLight, TextAnchor.UpperLeft).text =
+                "Random architectural templates every wave with escalating Drone Scouts, Heavy Enforcers, Turrets & Cameras. Boss Surge triggers every 3rd wave!";
+            _endlessBestText = CreateText("EndlessRecord", endlessCard.transform, new Vector2(20f, -98f), new Vector2(740f, 26f), 14, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft);
+            CreateCyberButton("EndlessLaunchBtn", endlessCard.transform, new Vector2(886f, -40f), new Vector2(188f, 60f), "ENTER GRID ∞", NeonAmber, new Color(0.28f, 0.16f, 0.04f, 1f), new Color(0.42f, 0.24f, 0.06f, 1f), () => _levelManager?.StartEndlessMode(), 16);
 
             return root;
         }
@@ -523,6 +624,8 @@ namespace GoapSandbox.UI
                 "Executes the pure C# Forward A* Planner (Binary Min-Heap) across 50 planning ticks per agent using mixed StandardGuard, DroneScout, and HeavyEnforcer world-state snapshots.";
 
             CreateCyberButton("RunBenchBtn", root.transform, new Vector2(32f, -126f), new Vector2(460f, 54f), "⚡  RUN LIVE A* BENCHMARK (5 / 10 / 25 / 50)", NeonAmber, new Color(0.24f, 0.16f, 0.04f, 1f), new Color(0.38f, 0.24f, 0.06f, 1f), RunMenuBenchmark, 16);
+            CreateCyberButton("ExportCsvBtn", root.transform, new Vector2(512f, -126f), new Vector2(260f, 54f), "⬇  EXPORT CSV", NeonCyan, BgBtnNormal, BgBtnHover, () => ExportMenuTelemetry(true), 15);
+            CreateCyberButton("ExportJsonBtn", root.transform, new Vector2(788f, -126f), new Vector2(260f, 54f), "⬇  EXPORT JSON", NeonGreen, BgBtnNormal, BgBtnHover, () => ExportMenuTelemetry(false), 15);
 
             _benchRows.Clear();
             float y = -210f;
@@ -590,29 +693,30 @@ namespace GoapSandbox.UI
                 CreateText("CodexLbl_" + i, leftCol.transform, new Vector2(bx, -104f), new Vector2(slotStep, 20f), 11, FontStyle.Bold, NeonCyan, TextAnchor.MiddleCenter).text = iconTags[i];
             }
 
-            CreateText("Body", leftCol.transform, new Vector2(20f, -138f), new Vector2(colW - 40f, 530f), 15, FontStyle.Normal, TextLight, TextAnchor.UpperLeft).text =
-                "WASD / ARROWS  —  Move Cyber-Intruder\n\n" +
-                "LEFT SHIFT  —  Cyber-Dash burst (2.0s cooldown)\n\n" +
-                "Q  —  EMP Blast (35 NRG): Stuns Guards, Drones, Turrets & Laser Doors\n\n" +
-                "C  —  Optical Cloak: Holographic stealth (drains Energy, invisible to vision cones)\n\n" +
-                "F  —  Stealth Takedown: Neutralize unaware guards from behind or EMP'd units\n\n" +
-                "HOLD E  —  Hack Terminals, flip Hostile Turrets & open Laser Security Doors\n\n" +
-                "LEFT CLICK (ARENA)  —  Emit Acoustic Decoy Ping to lure patrols\n\n" +
-                "TAB  —  Toggle Live GOAP A* Inspector HUD   |   ESC  —  Pause";
+            CreateText("Body", leftCol.transform, new Vector2(20f, -138f), new Vector2(colW - 40f, 530f), 14, FontStyle.Normal, TextLight, TextAnchor.UpperLeft).text =
+                "WASD / ARROWS  —  Move Cyber-Intruder\n" +
+                "LEFT SHIFT  —  Cyber-Dash burst (2.0s cooldown)\n" +
+                "Q  —  EMP Blast (35 NRG): Stuns Units, Turrets, Cameras & Laser Doors\n" +
+                "C  —  Optical Cloak: Holographic stealth (hides from vision cones)\n" +
+                "F  —  Stealth Takedown / EMP'd Boss Backdoor Strike (-120 HP)\n" +
+                "G  —  Deploy EMP Decoy Mine (25 NRG): Lures & stuns patrolling units\n" +
+                "HOLD E  —  Hack Terminals, Flip Turrets, Disable Cameras & Doors\n" +
+                "R (NEAR TERMINAL)  —  Breach Protocol 4-Key Instant Hack (+150 PTS)\n" +
+                "V (ON VENT)  —  Teleport through paired Cyber-Vent grate\n" +
+                "LEFT CLICK (ARENA)  —  Acoustic Decoy Ping  |  [M] Radar\n" +
+                "TAB  —  Inspector  |  [H] Live A* Graph  |  [L] AI Lab  |  [ESC] Pause";
 
             GameObject rightCol = CreatePanel("CodexCard", container, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(56f + colW, -84f), new Vector2(colW, 690f), BgCard, NeonCyan);
             CreateText("ColTitle", rightCol.transform, new Vector2(20f, -16f), new Vector2(colW - 40f, 32f), 20, FontStyle.Bold, NeonCyan, TextAnchor.MiddleLeft).text = "GOAP AI & SECURITY UNITS";
-            CreateText("Body", rightCol.transform, new Vector2(20f, -62f), new Vector2(colW - 40f, 600f), 15, FontStyle.Normal, TextLight, TextAnchor.UpperLeft).text =
-                "FORWARD A* PLANNER (MIN-HEAP)\n" +
-                "Agents synthesize minimum-cost plans at runtime from WorldState beliefs instead of hardcoded state machines. Every unit replans dynamically when damaged, out of ammo, or alerted.\n\n" +
-                "STANDARD GUARD [CYAN]\n" +
-                "Patrols sectors, sweeps behind cover on lost sight, radios nearby allies, and chains ResupplyAmmo -> Chase -> Attack.\n\n" +
-                "CYBER-DRONE SCOUT [GOLD]\n" +
-                "Fast aerial unit with 130° wide cone. Does not fire—broadcasts a sector-wide global alarm when it spots you.\n\n" +
-                "HEAVY ENFORCER [ARMORED]\n" +
-                "High HP/Shield. GOAP preconditions force TakeCover behind occluded blocks before recharging.\n\n" +
-                "SECURITY TURRET [RED -> GREEN]\n" +
-                "Hack with [E] to turn hostile turrets against corporate security!";
+            CreateText("Body", rightCol.transform, new Vector2(20f, -62f), new Vector2(colW - 40f, 600f), 14, FontStyle.Normal, TextLight, TextAnchor.UpperLeft).text =
+                "FORWARD A* PLANNER (MIN-HEAP) & LIVE SEARCH GRAPH [H]\n" +
+                "Agents synthesize minimum-cost plans from WorldState beliefs. Inspect expanded SearchTrace nodes & tune goal weights in real time via AI Lab [L].\n\n" +
+                "STANDARD GUARD & HEAVY ENFORCER\n" +
+                "Guards sweep cover & radio allies; Heavy Enforcers must TakeCover before recharging.\n\n" +
+                "CYBER-DRONE SCOUT & SECURITY CAMERAS\n" +
+                "Drones & sweeping wall Cameras dispatch sector alerts (hackable via [E] or EMP [Q]).\n\n" +
+                "OMEGA-WARDEN BOSS [SECTOR 05 & WAVE 3x]\n" +
+                "Multi-phase GOAP Boss: below 55% HP or 0 Shield enters Phase 2 Overdrive, plans DeployReinforcements -> SummonScoutDrones, and is vulnerable to EMP + [F] Backdoor Strike!";
         }
 
         private GameObject BuildSettingsTab(Transform parent)

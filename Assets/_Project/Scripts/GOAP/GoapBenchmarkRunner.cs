@@ -146,6 +146,49 @@ namespace GoapSandbox.GOAP
             return sb.ToString();
         }
 
+        public static string ExportCsv(IReadOnlyList<BenchmarkTierResult> results)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("AgentCount,TotalPlans,AvgMs,P95Ms,MaxMs,AvgNodesExpanded,PlansPerSecond");
+            if (results == null) return sb.ToString();
+
+            for (int i = 0; i < results.Count; i++)
+            {
+                BenchmarkTierResult r = results[i];
+                sb.AppendLine(string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    "{0},{1},{2:0.0000},{3:0.0000},{4:0.0000},{5:0.00},{6:0.0}",
+                    r.AgentCount, r.TotalPlans, r.AvgMs, r.P95Ms, r.MaxMs, r.AvgNodesExpanded, r.PlansPerSecond));
+            }
+            return sb.ToString();
+        }
+
+        public static string ExportJson(IReadOnlyList<BenchmarkTierResult> results)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("{");
+            sb.AppendLine(string.Format(
+                System.Globalization.CultureInfo.InvariantCulture,
+                "  \"generatedUtc\": \"{0:O}\",",
+                DateTime.UtcNow));
+            sb.AppendLine("  \"tiers\": [");
+
+            int count = results != null ? results.Count : 0;
+            for (int i = 0; i < count; i++)
+            {
+                BenchmarkTierResult r = results[i];
+                string comma = i < count - 1 ? "," : string.Empty;
+                sb.AppendLine(string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    "    {{ \"agentCount\": {0}, \"totalPlans\": {1}, \"avgMs\": {2:0.0000}, \"p95Ms\": {3:0.0000}, \"maxMs\": {4:0.0000}, \"avgNodesExpanded\": {5:0.00}, \"plansPerSecond\": {6:0.0} }}{7}",
+                    r.AgentCount, r.TotalPlans, r.AvgMs, r.P95Ms, r.MaxMs, r.AvgNodesExpanded, r.PlansPerSecond, comma));
+            }
+
+            sb.AppendLine("  ]");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
         private sealed class ArchetypeTemplate
         {
             public List<GoapGoal> Goals;

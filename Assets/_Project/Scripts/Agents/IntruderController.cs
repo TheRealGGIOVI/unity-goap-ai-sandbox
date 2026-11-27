@@ -40,6 +40,7 @@ namespace GoapSandbox.Agents
 
         public bool AutoWander { get; set; }
         public bool CanMove { get; set; } = true;
+        public bool IsBreaching { get; set; }
         public bool IsCloaked { get; private set; }
 
         public float DashCooldownRemaining => Mathf.Max(0f, _dashCooldownTimer);
@@ -54,6 +55,11 @@ namespace GoapSandbox.Agents
         public float CloakCooldownNormalized => Mathf.Clamp01(_cloakCooldownTimer / cloakCooldown);
         public bool IsCloakReady => IsCloaked || (_cloakCooldownTimer <= 0f && Energy >= 15f);
 
+        public float MineCooldownRemaining => Mathf.Max(0f, _mineCooldownTimer);
+        public float MineCooldownNormalized => Mathf.Clamp01(_mineCooldownTimer / 6f);
+        public bool IsMineReady => _mineCooldownTimer <= 0f && Energy >= 25f;
+        public CyberMine ActiveMine { get; private set; }
+
         public TacticalGoapAgent TakedownCandidate { get; private set; }
 
         public event Action OnDefeated;
@@ -63,6 +69,7 @@ namespace GoapSandbox.Agents
         private readonly List<TacticalGoapAgent> _sectorAgents = new List<TacticalGoapAgent>();
         private readonly List<SecurityTurret> _sectorTurrets = new List<SecurityTurret>();
         private readonly List<LaserSecurityDoor> _sectorDoors = new List<LaserSecurityDoor>();
+        private readonly List<SecurityCamera> _sectorCameras = new List<SecurityCamera>();
 
         private Vector3 _wanderTarget;
         private float _wanderTimer;
@@ -70,6 +77,7 @@ namespace GoapSandbox.Agents
         private float _dashCooldownTimer;
         private float _empCooldownTimer;
         private float _cloakCooldownTimer;
+        private float _mineCooldownTimer;
 
         private Renderer[] _visualRenderers;
         private Material _opaqueMat;
@@ -134,7 +142,8 @@ namespace GoapSandbox.Agents
         public void SetSectorEntities(
             IReadOnlyList<TacticalGoapAgent> agents,
             IReadOnlyList<SecurityTurret> turrets,
-            IReadOnlyList<LaserSecurityDoor> doors = null)
+            IReadOnlyList<LaserSecurityDoor> doors = null,
+            IReadOnlyList<SecurityCamera> cameras = null)
         {
             _sectorAgents.Clear();
             if (agents != null) _sectorAgents.AddRange(agents);
@@ -142,6 +151,16 @@ namespace GoapSandbox.Agents
             if (turrets != null) _sectorTurrets.AddRange(turrets);
             _sectorDoors.Clear();
             if (doors != null) _sectorDoors.AddRange(doors);
+            _sectorCameras.Clear();
+            if (cameras != null) _sectorCameras.AddRange(cameras);
+        }
+
+        public void RegisterDynamicAgent(TacticalGoapAgent agent)
+        {
+            if (agent != null && !_sectorAgents.Contains(agent))
+            {
+                _sectorAgents.Add(agent);
+            }
         }
 
         public void ResetIntruder(Vector3 spawnPosition)
@@ -181,9 +200,12 @@ namespace GoapSandbox.Agents
             if (_dashActiveTimer > 0f) _dashActiveTimer -= dt;
             if (_empCooldownTimer > 0f) _empCooldownTimer -= dt;
             if (_cloakCooldownTimer > 0f) _cloakCooldownTimer -= dt;
+            if (_mineCooldownTimer > 0f) _mineCooldownTimer -= dt;
 
             UpdateCloakAndEnergy(dt);
             UpdateTakedownCandidate();
+            if (IsBreaching) return;
+
             HandleAbilityInputs();
 
             float currentSpeed = _dashActiveTimer > 0f ? moveSpeed * dashSpeedMultiplier : moveSpeed;
@@ -265,14 +287,35 @@ namespace GoapSandbox.Agents
                 }
             }
 
-            // Stealth Takedown
+            // Deploy Tactical EMP Decoy Mine
+            if (kb.gKey.wasPressedThisFrame && IsMineReady)
+            {
+                Energy = Mathf.Max(0f, Energy - 25f);
+                _mineCooldownTimer = 6.0f;
+                if (ActiveMine != null) Destroy(ActiveMine.gameObject);
+
+                GameObject mineObj = new GameObject("CyberMine");
+                mineObj.transform.position = new Vector3(transform.position.x, 0.05f, transform.position.z);
+                ActiveMine = mineObj.AddComponent<CyberMine>();
+                ActiveMine.Initialize(_sectorAgents, _sectorTurrets, _sectorCameras);
+                CyberpunkAudioSynth.Instance?.PlayHackTick();
+            }
+
+            // Stealth Takedown / Boss Backdoor Strike
             if (kb.fKey.wasPressedThisFrame && TakedownCandidate != null)
             {
-                TakedownCandidate.NeutralizeByTakedown();
+                if (TakedownCandidate.Archetype == AgentArchetype.OmegaWardenBoss)
+                {
+                    TakedownCandidate.ApplyBossBackdoorStrike();
+                }
+                else
+                {
+                    TakedownCandidate.NeutralizeByTakedown();
+                    OnTakedownPerformed?.Invoke();
+                }
                 CyberpunkAudioSynth.Instance?.PlayTakedown();
                 CyberpunkVFXManager.Instance?.SpawnSparks(TakedownCandidate.transform.position + Vector3.up * 0.8f, new Color(0.2f, 1f, 0.6f), 16);
                 TakedownCandidate = null;
-                OnTakedownPerformed?.Invoke();
             }
         }
 
@@ -313,6 +356,16 @@ namespace GoapSandbox.Agents
                 if (Vector3.Distance(Flatten(transform.position), Flatten(door.transform.position)) <= empRadius)
                 {
                     door.ApplyEmpStun(6.0f);
+                }
+            }
+
+            for (int i = 0; i < _sectorCameras.Count; i++)
+            {
+                SecurityCamera cam = _sectorCameras[i];
+                if (cam == null) continue;
+                if (Vector3.Distance(Flatten(transform.position), Flatten(cam.transform.position)) <= empRadius)
+                {
+                    cam.ApplyEmpStun(6.0f);
                 }
             }
         }
@@ -360,6 +413,7 @@ namespace GoapSandbox.Agents
                 TacticalGoapAgent agent = _sectorAgents[i];
                 if (agent == null || agent.IsNeutralized) continue;
                 if (agent.Archetype == AgentArchetype.DroneScout && !agent.IsEmpStunned) continue;
+                if (agent.Archetype == AgentArchetype.OmegaWardenBoss && !agent.IsEmpStunned) continue;
 
                 float d = Vector3.Distance(Flatten(transform.position), Flatten(agent.transform.position));
                 if (d > bestDist) continue;

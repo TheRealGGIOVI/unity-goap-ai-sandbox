@@ -178,6 +178,45 @@ namespace GoapSandbox.Visuals
             return rig;
         }
 
+        public static GameObject BuildBossVisual(
+            Transform parent,
+            Material chassisMat,
+            Material accentMat,
+            Material coreMat,
+            out Transform muzzlePoint)
+        {
+            DisableParentPrimitiveRenderer(parent);
+
+            GameObject rig = CreateRigRoot("BossRig", parent, new Vector3(0f, -0.95f, 0f));
+            var motion = rig.AddComponent<CyberBobMotion>();
+            motion.Configure(0.045f, 6.2f, 0f, false);
+
+            AddPart(PrimitiveType.Cube, "BossTorso", rig.transform, new Vector3(0f, 1.18f, 0f), new Vector3(1.18f, 1.05f, 0.72f), chassisMat);
+            AddPart(PrimitiveType.Cube, "ReactorCore", rig.transform, new Vector3(0f, 1.22f, 0.34f), new Vector3(0.48f, 0.48f, 0.16f), coreMat);
+            AddPart(PrimitiveType.Cube, "PodL", rig.transform, new Vector3(-0.78f, 1.56f, 0f), new Vector3(0.42f, 0.42f, 0.62f), accentMat);
+            AddPart(PrimitiveType.Cube, "PodR", rig.transform, new Vector3(0.78f, 1.56f, 0f), new Vector3(0.42f, 0.42f, 0.62f), accentMat);
+            AddPart(PrimitiveType.Cube, "HornHelm", rig.transform, new Vector3(0f, 1.92f, 0f), new Vector3(0.56f, 0.44f, 0.52f), chassisMat);
+            AddPart(PrimitiveType.Cube, "CrownCrest", rig.transform, new Vector3(0f, 2.20f, -0.02f), new Vector3(0.66f, 0.16f, 0.22f), coreMat);
+            AddPart(PrimitiveType.Cube, "Visor", rig.transform, new Vector3(0f, 1.90f, 0.27f), new Vector3(0.50f, 0.14f, 0.10f), coreMat);
+            AddPart(PrimitiveType.Cube, "LegL", rig.transform, new Vector3(-0.34f, 0.42f, 0f), new Vector3(0.34f, 0.78f, 0.38f), chassisMat);
+            AddPart(PrimitiveType.Cube, "LegR", rig.transform, new Vector3(0.34f, 0.42f, 0f), new Vector3(0.34f, 0.78f, 0.38f), chassisMat);
+            AddPart(PrimitiveType.Cube, "TwinCannonL", rig.transform, new Vector3(-0.72f, 1.12f, 0.52f), new Vector3(0.24f, 0.24f, 0.96f), accentMat);
+            AddPart(PrimitiveType.Cube, "TwinCannonR", rig.transform, new Vector3(0.72f, 1.12f, 0.52f), new Vector3(0.24f, 0.24f, 0.96f), accentMat);
+
+            // Rotating halo crown kept on parent ("DroneRing") so TacticalGoapAgent spins it automatically
+            GameObject ringHost = new GameObject("DroneRing");
+            ringHost.transform.SetParent(parent, false);
+            ringHost.transform.localPosition = new Vector3(0f, 1.55f, 0f);
+            AddPart(PrimitiveType.Cube, "HaloA", ringHost.transform, Vector3.zero, new Vector3(1.95f, 0.06f, 0.12f), coreMat);
+            AddPart(PrimitiveType.Cube, "HaloB", ringHost.transform, Vector3.zero, new Vector3(0.12f, 0.06f, 1.95f), coreMat);
+
+            GameObject muzzle = new GameObject("MuzzlePoint");
+            muzzle.transform.SetParent(rig.transform, false);
+            muzzle.transform.localPosition = new Vector3(0.72f, 1.12f, 1.02f);
+            muzzlePoint = muzzle.transform;
+            return rig;
+        }
+
         private static GameObject CreateRigRoot(string name, Transform parent, Vector3 localPos)
         {
             GameObject rig = new GameObject(name);

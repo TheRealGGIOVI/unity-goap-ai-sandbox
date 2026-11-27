@@ -15,5 +15,7 @@ namespace GoapSandbox.Core
         public const string HasPendingPing = "HasPendingPing";
         public const string AreaSecured = "AreaSecured";
         public const string AlarmBroadcasted = "AlarmBroadcasted";
+        public const string ReinforcementsCalled = "ReinforcementsCalled";
+        public const string BossPhaseTwo = "BossPhaseTwo";
     }
 }

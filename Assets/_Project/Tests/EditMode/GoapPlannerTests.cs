@@ -204,5 +204,105 @@ namespace GoapSandbox.Tests
             Assert.Greater(tiers[0].PlansPerSecond, 0.0);
             Assert.GreaterOrEqual(tiers[1].MaxMs, tiers[1].AvgMs);
         }
+
+        [Test]
+        public void Plan_CaptureTrace_RecordsExpandedNodesAndMarksWinningPath()
+        {
+            WorldState current = new WorldState()
+                .Set("HasTarget", true)
+                .Set("TargetInRange", false)
+                .Set("HasAmmo", false)
+                .Set("TargetEliminated", false);
+
+            GoapGoal goal = new GoapGoal("EliminateThreat", new WorldState().Set("TargetEliminated", true), 75f);
+            var actions = new List<GoapAction>
+            {
+                new GoapAction("ResupplyAmmo", new WorldState(), new WorldState().Set("HasAmmo", true), 2f),
+                new GoapAction("ChaseTarget", new WorldState().Set("HasTarget", true), new WorldState().Set("TargetInRange", true), 2f),
+                new GoapAction("AttackTarget", new WorldState().Set("TargetInRange", true).Set("HasAmmo", true), new WorldState().Set("TargetEliminated", true), 1f)
+            };
+
+            PlanResult result = new GoapPlanner().Plan(current, goal, actions, captureTrace: true);
+
+            Assert.IsTrue(result.Success);
+            Assert.IsNotNull(result.SearchTrace);
+            Assert.GreaterOrEqual(result.SearchTrace.Count, 4);
+            Assert.AreEqual("START", result.SearchTrace[0].ActionName);
+            Assert.IsTrue(result.SearchTrace[0].IsOnWinningPath);
+            Assert.IsTrue(result.SearchTrace[result.SearchTrace.Count - 1].IsOnWinningPath);
+        }
+
+        [Test]
+        public void Plan_OmegaBoss_DeploysReinforcements_WhenInPhaseTwo()
+        {
+            WorldState current = new WorldState()
+                .Set("BossPhaseTwo", true)
+                .Set("ReinforcementsCalled", false)
+                .Set("HasTarget", true)
+                .Set("TargetEliminated", false);
+
+            var goals = new List<GoapGoal>
+            {
+                new GoapGoal("EliminateThreat", new WorldState().Set("TargetEliminated", true), 75f),
+                new GoapGoal("DeployReinforcements", new WorldState().Set("ReinforcementsCalled", true), 115f)
+            };
+
+            var actions = new List<GoapAction>
+            {
+                new GoapAction("SummonScoutDrones", new WorldState().Set("BossPhaseTwo", true), new WorldState().Set("ReinforcementsCalled", true), 0.8f),
+                new GoapAction("AttackTarget", new WorldState().Set("HasTarget", true), new WorldState().Set("TargetEliminated", true), 1f)
+            };
+
+            PlanResult result = new GoapPlanner().PlanBestGoal(current, goals, actions);
+
+            Assert.IsTrue(result.Success);
+            Assert.AreEqual("DeployReinforcements", result.Goal.Name);
+            Assert.AreEqual("SummonScoutDrones", result.Actions[0].Name);
+        }
+
+        [Test]
+        public void BenchmarkRunner_ExportCsvAndJson_ContainsAllTiers()
+        {
+            List<BenchmarkTierResult> tiers = GoapBenchmarkRunner.RunSuite(new int[] { 5, 10 }, 5);
+            string csv = GoapBenchmarkRunner.ExportCsv(tiers);
+            string json = GoapBenchmarkRunner.ExportJson(tiers);
+
+            Assert.IsTrue(csv.Contains("AgentCount,TotalPlans,AvgMs"));
+            Assert.IsTrue(csv.Contains("5,25,"));
+            Assert.IsTrue(csv.Contains("10,50,"));
+            Assert.IsTrue(json.Contains("\"tiers\":"));
+            Assert.IsTrue(json.Contains("\"agentCount\": 10"));
+        }
+
+        [Test]
+        public void Plan_DynamicGoalWeights_ChangesSelectedGoal()
+        {
+            float surviveWeight = 0.4f;
+            float combatWeight = 1.6f;
+
+            WorldState current = new WorldState()
+                .Set("LowHealth", true)
+                .Set("HasTarget", true)
+                .Set("TargetEliminated", false);
+
+            var goals = new List<GoapGoal>
+            {
+                new GoapGoal("Survive", new WorldState().Set("LowHealth", false), priorityEvaluator: () => 100f * surviveWeight),
+                new GoapGoal("EliminateThreat", new WorldState().Set("TargetEliminated", true), priorityEvaluator: () => 75f * combatWeight)
+            };
+
+            var actions = new List<GoapAction>
+            {
+                new GoapAction("UseMedInjector", new WorldState(), new WorldState().Set("LowHealth", false), 1f),
+                new GoapAction("StrikeTarget", new WorldState().Set("HasTarget", true), new WorldState().Set("TargetEliminated", true), 1f)
+            };
+
+            PlanResult first = new GoapPlanner().PlanBestGoal(current, goals, actions);
+            Assert.AreEqual("EliminateThreat", first.Goal.Name);
+
+            surviveWeight = 2.0f;
+            PlanResult second = new GoapPlanner().PlanBestGoal(current, goals, actions);
+            Assert.AreEqual("Survive", second.Goal.Name);
+        }
     }
 }

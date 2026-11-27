@@ -27,7 +27,10 @@ namespace GoapSandbox.Gameplay
         public static bool IsMenuShowcase { get; private set; }
 
         public int CurrentSector { get; private set; } = 1;
-        public int MaxSectors => 4;
+        public int MaxSectors => GameSettings.MaxCampaignSectors;
+        public bool IsEndlessMode { get; private set; }
+        public int EndlessWave { get; private set; }
+        public int EndlessTotalScore { get; private set; }
         public MatchState State { get; private set; } = MatchState.MainMenu;
         public int HackedCount { get; private set; }
         public int TotalTerminals => _terminals.Count;
@@ -37,17 +40,24 @@ namespace GoapSandbox.Gameplay
         public int TimesDetected { get; private set; }
         public int TakedownsCount { get; private set; }
         public int TurretsHackedCount { get; private set; }
+        public int CamerasHackedCount { get; private set; }
+        public int DoorsHackedCount { get; private set; }
+        public int BreachWinsCount { get; private set; }
         public float DamageTaken { get; private set; }
         public int FinalScore { get; private set; }
         public string FinalRank { get; private set; } = "A";
+        public List<string> EarnedMedals { get; } = new List<string>();
 
         public event Action<int> OnLoadSectorRequested;
+        public event Action<int> OnStartEndlessRequested;
         public event Action OnReturnToMenuRequested;
         public event Action<MatchState> OnStateChanged;
 
         private readonly List<HackTerminal> _terminals = new List<HackTerminal>();
         private readonly List<TacticalGoapAgent> _agents = new List<TacticalGoapAgent>();
         private readonly List<SecurityTurret> _turrets = new List<SecurityTurret>();
+        private readonly List<LaserSecurityDoor> _doors = new List<LaserSecurityDoor>();
+        private readonly List<SecurityCamera> _cameras = new List<SecurityCamera>();
         private ExtractionZone _extraction;
         private IntruderController _intruder;
 
@@ -57,9 +67,12 @@ namespace GoapSandbox.Gameplay
             _terminals.Clear();
             _agents.Clear();
             _turrets.Clear();
+            _doors.Clear();
+            _cameras.Clear();
             _extraction = null;
             _intruder = null;
 
+            IsEndlessMode = false;
             State = MatchState.MainMenu;
             IsMatchActive = false;
             IsMenuShowcase = true;
@@ -72,11 +85,26 @@ namespace GoapSandbox.Gameplay
             ExtractionZone extraction,
             IntruderController intruder,
             List<TacticalGoapAgent> agents,
-            List<SecurityTurret> turrets)
+            List<SecurityTurret> turrets,
+            List<LaserSecurityDoor> doors = null,
+            List<SecurityCamera> cameras = null,
+            bool endlessMode = false,
+            int endlessWave = 0)
         {
             UnsubscribeAll();
 
             CurrentSector = sectorNumber;
+            IsEndlessMode = endlessMode;
+            if (endlessMode)
+            {
+                EndlessWave = endlessWave;
+                if (endlessWave <= 1) EndlessTotalScore = 0;
+            }
+            else
+            {
+                EndlessWave = 0;
+            }
+
             State = MatchState.Playing;
             IsMatchActive = true;
             IsMenuShowcase = false;
@@ -85,9 +113,13 @@ namespace GoapSandbox.Gameplay
             TimesDetected = 0;
             TakedownsCount = 0;
             TurretsHackedCount = 0;
+            CamerasHackedCount = 0;
+            DoorsHackedCount = 0;
+            BreachWinsCount = 0;
             DamageTaken = 0f;
             FinalScore = 0;
             FinalRank = "A";
+            EarnedMedals.Clear();
 
             _terminals.Clear();
             if (terminals != null) _terminals.AddRange(terminals);
@@ -95,6 +127,10 @@ namespace GoapSandbox.Gameplay
             if (agents != null) _agents.AddRange(agents);
             _turrets.Clear();
             if (turrets != null) _turrets.AddRange(turrets);
+            _doors.Clear();
+            if (doors != null) _doors.AddRange(doors);
+            _cameras.Clear();
+            if (cameras != null) _cameras.AddRange(cameras);
 
             _extraction = extraction;
             _intruder = intruder;
@@ -114,6 +150,17 @@ namespace GoapSandbox.Gameplay
                 _turrets[i].OnHacked += HandleTurretHacked;
             }
 
+            for (int i = 0; i < _doors.Count; i++)
+            {
+                _doors[i].OnOpened += HandleDoorOpened;
+            }
+
+            for (int i = 0; i < _cameras.Count; i++)
+            {
+                _cameras[i].OnHacked += HandleCameraHacked;
+                _cameras[i].OnIntruderSpotted += HandleIntruderDetected;
+            }
+
             if (_extraction != null)
             {
                 _extraction.OnExtracted += HandleExtracted;
@@ -127,6 +174,18 @@ namespace GoapSandbox.Gameplay
             }
 
             OnStateChanged?.Invoke(State);
+        }
+
+        public void RegisterDynamicAgent(TacticalGoapAgent agent)
+        {
+            if (agent == null || _agents.Contains(agent)) return;
+            _agents.Add(agent);
+            agent.OnIntruderDetected += HandleIntruderDetected;
+        }
+
+        public void RecordBreachSuccess()
+        {
+            if (State == MatchState.Playing) BreachWinsCount++;
         }
 
         private void Update()
@@ -144,12 +203,41 @@ namespace GoapSandbox.Gameplay
             UnsubscribeAll();
         }
 
-        public void StartSector(int sector) => OnLoadSectorRequested?.Invoke(Mathf.Clamp(sector, 1, MaxSectors));
+        public void StartSector(int sector)
+        {
+            IsEndlessMode = false;
+            OnLoadSectorRequested?.Invoke(Mathf.Clamp(sector, 1, MaxSectors));
+        }
 
-        public void RetrySector() => OnLoadSectorRequested?.Invoke(CurrentSector);
+        public void StartEndlessMode()
+        {
+            IsEndlessMode = true;
+            EndlessWave = 1;
+            EndlessTotalScore = 0;
+            OnStartEndlessRequested?.Invoke(1);
+        }
+
+        public void RetrySector()
+        {
+            if (IsEndlessMode)
+            {
+                StartEndlessMode();
+            }
+            else
+            {
+                OnLoadSectorRequested?.Invoke(CurrentSector);
+            }
+        }
 
         public void NextSector()
         {
+            if (IsEndlessMode)
+            {
+                EndlessWave++;
+                OnStartEndlessRequested?.Invoke(EndlessWave);
+                return;
+            }
+
             int next = CurrentSector < MaxSectors ? CurrentSector + 1 : 1;
             OnLoadSectorRequested?.Invoke(next);
         }
@@ -188,7 +276,12 @@ namespace GoapSandbox.Gameplay
 
         private void HandleIntruderDetected()
         {
-            if (State == MatchState.Playing) TimesDetected++;
+            if (State != MatchState.Playing) return;
+            TimesDetected++;
+            if (GameSettings.MutatorGhostProtocol)
+            {
+                HandleIntruderDefeated();
+            }
         }
 
         private void HandleDamageTaken(float amount)
@@ -206,13 +299,31 @@ namespace GoapSandbox.Gameplay
             if (State == MatchState.Playing) TurretsHackedCount++;
         }
 
+        private void HandleCameraHacked(SecurityCamera cam)
+        {
+            if (State == MatchState.Playing) CamerasHackedCount++;
+        }
+
+        private void HandleDoorOpened()
+        {
+            if (State == MatchState.Playing) DoorsHackedCount++;
+        }
+
         private void HandleExtracted()
         {
             if (State != MatchState.Playing) return;
             State = MatchState.Victory;
             IsMatchActive = false;
             ComputeScoreAndRank();
-            GameSettings.RecordSectorResult(CurrentSector, FinalScore, FinalRank);
+            if (IsEndlessMode)
+            {
+                EndlessTotalScore += FinalScore;
+                GameSettings.RecordEndlessResult(EndlessWave, EndlessTotalScore);
+            }
+            else
+            {
+                GameSettings.RecordSectorResult(CurrentSector, FinalScore, FinalRank, ElapsedTime);
+            }
             CyberpunkAudioSynth.Instance?.PlayVictory();
             OnStateChanged?.Invoke(State);
         }
@@ -223,15 +334,20 @@ namespace GoapSandbox.Gameplay
             State = MatchState.GameOver;
             IsMatchActive = false;
             ComputeScoreAndRank();
+            if (IsEndlessMode)
+            {
+                GameSettings.RecordEndlessResult(Mathf.Max(0, EndlessWave - 1), EndlessTotalScore);
+            }
             CyberpunkAudioSynth.Instance?.PlayDefeat();
             OnStateChanged?.Invoke(State);
         }
 
         private void ComputeScoreAndRank()
         {
+            EarnedMedals.Clear();
             if (State == MatchState.GameOver)
             {
-                FinalScore = Mathf.Max(0, HackedCount * 150 + TakedownsCount * 80 + TurretsHackedCount * 100 - TimesDetected * 60);
+                FinalScore = Mathf.Max(0, HackedCount * 150 + TakedownsCount * 80 + TurretsHackedCount * 100 + CamerasHackedCount * 80 - TimesDetected * 60);
                 FinalRank = "C";
                 return;
             }
@@ -242,9 +358,22 @@ namespace GoapSandbox.Gameplay
                 - Mathf.RoundToInt(DamageTaken * 2f)
                 - timePenalty
                 + TakedownsCount * 80
-                + TurretsHackedCount * 100;
+                + TurretsHackedCount * 100
+                + CamerasHackedCount * 100
+                + DoorsHackedCount * 60
+                + BreachWinsCount * 150;
 
-            FinalScore = Mathf.Max(100, raw);
+            float mult = 1.0f;
+            if (GameSettings.MutatorGhostProtocol) mult += 0.35f;
+            if (GameSettings.MutatorBlackout) mult += 0.20f;
+            FinalScore = Mathf.Max(100, Mathf.RoundToInt(raw * mult));
+
+            if (TimesDetected == 0) EarnedMedals.Add("GHOST");
+            if (TakedownsCount == 0) EarnedMedals.Add("PACIFIST");
+            if (DamageTaken <= 0.1f) EarnedMedals.Add("UNTOUCHABLE");
+            if (TurretsHackedCount + CamerasHackedCount + DoorsHackedCount >= 1) EarnedMedals.Add("SABOTEUR");
+            if (BreachWinsCount >= 1) EarnedMedals.Add("NETRUNNER ACE");
+            if (ElapsedTime <= 35f) EarnedMedals.Add("SPEED DEMON");
 
             if (FinalScore >= 900 && TimesDetected == 0)
                 FinalRank = "S";
@@ -269,6 +398,18 @@ namespace GoapSandbox.Gameplay
             for (int i = 0; i < _turrets.Count; i++)
             {
                 if (_turrets[i] != null) _turrets[i].OnHacked -= HandleTurretHacked;
+            }
+            for (int i = 0; i < _doors.Count; i++)
+            {
+                if (_doors[i] != null) _doors[i].OnOpened -= HandleDoorOpened;
+            }
+            for (int i = 0; i < _cameras.Count; i++)
+            {
+                if (_cameras[i] != null)
+                {
+                    _cameras[i].OnHacked -= HandleCameraHacked;
+                    _cameras[i].OnIntruderSpotted -= HandleIntruderDetected;
+                }
             }
             if (_extraction != null) _extraction.OnExtracted -= HandleExtracted;
             if (_intruder != null)

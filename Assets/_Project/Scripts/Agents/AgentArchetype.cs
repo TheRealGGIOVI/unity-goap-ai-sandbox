@@ -4,6 +4,7 @@ namespace GoapSandbox.Agents
     {
         StandardGuard,
         DroneScout,
-        HeavyEnforcer
+        HeavyEnforcer,
+        OmegaWardenBoss
     }
 }

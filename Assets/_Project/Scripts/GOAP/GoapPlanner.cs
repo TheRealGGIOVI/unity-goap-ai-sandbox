@@ -5,6 +5,32 @@ using System.Diagnostics;
 namespace GoapSandbox.GOAP
 {
     /// <summary>
+    /// Snapshot of a single A* search node expanded during planning, used by live search-tree visualizers.
+    /// </summary>
+    public sealed class SearchTraceNode
+    {
+        public int Id { get; }
+        public int ParentId { get; }
+        public string ActionName { get; }
+        public float G { get; }
+        public float H { get; }
+        public float F { get; }
+        public int Depth { get; }
+        public bool IsOnWinningPath { get; internal set; }
+
+        public SearchTraceNode(int id, int parentId, string actionName, float g, float h, int depth)
+        {
+            Id = id;
+            ParentId = parentId;
+            ActionName = actionName;
+            G = g;
+            H = h;
+            F = g + h;
+            Depth = depth;
+        }
+    }
+
+    /// <summary>
     /// Result of a GOAP planning query, including empirical metrics for profiling.
     /// </summary>
     public sealed class PlanResult
@@ -15,6 +41,7 @@ namespace GoapSandbox.GOAP
         public float TotalCost { get; }
         public int NodesExpanded { get; }
         public double ElapsedMilliseconds { get; }
+        public IReadOnlyList<SearchTraceNode> SearchTrace { get; }
 
         public PlanResult(
             bool success,
@@ -22,7 +49,8 @@ namespace GoapSandbox.GOAP
             IReadOnlyList<GoapAction> actions,
             float totalCost,
             int nodesExpanded,
-            double elapsedMilliseconds)
+            double elapsedMilliseconds,
+            IReadOnlyList<SearchTraceNode> searchTrace = null)
         {
             Success = success;
             Goal = goal;
@@ -30,6 +58,7 @@ namespace GoapSandbox.GOAP
             TotalCost = totalCost;
             NodesExpanded = nodesExpanded;
             ElapsedMilliseconds = elapsedMilliseconds;
+            SearchTrace = searchTrace ?? Array.Empty<SearchTraceNode>();
         }
     }
 
@@ -41,6 +70,8 @@ namespace GoapSandbox.GOAP
     {
         private sealed class PlanNode
         {
+            public int Id { get; }
+            public int Depth { get; }
             public WorldState State { get; }
             public GoapAction Action { get; }
             public PlanNode Parent { get; }
@@ -48,8 +79,10 @@ namespace GoapSandbox.GOAP
             public float H { get; }
             public float F { get; }
 
-            public PlanNode(WorldState state, GoapAction action, PlanNode parent, float g, float h)
+            public PlanNode(int id, int depth, WorldState state, GoapAction action, PlanNode parent, float g, float h)
             {
+                Id = id;
+                Depth = depth;
                 State = state;
                 Action = action;
                 Parent = parent;
@@ -153,7 +186,8 @@ namespace GoapSandbox.GOAP
         public PlanResult PlanBestGoal(
             WorldState currentState,
             IEnumerable<GoapGoal> goals,
-            IReadOnlyList<GoapAction> availableActions)
+            IReadOnlyList<GoapAction> availableActions,
+            bool captureTrace = false)
         {
             var sortedGoals = new List<GoapGoal>(goals);
             sortedGoals.Sort((a, b) => b.GetPriority().CompareTo(a.GetPriority()));
@@ -164,7 +198,7 @@ namespace GoapSandbox.GOAP
                 if (goal.GetPriority() <= 0f) continue;
                 if (currentState.Satisfies(goal.DesiredState)) continue;
 
-                PlanResult result = Plan(currentState, goal, availableActions);
+                PlanResult result = Plan(currentState, goal, availableActions, captureTrace);
                 if (result.Success)
                 {
                     return result;
@@ -180,7 +214,8 @@ namespace GoapSandbox.GOAP
         public PlanResult Plan(
             WorldState currentState,
             GoapGoal goal,
-            IReadOnlyList<GoapAction> availableActions)
+            IReadOnlyList<GoapAction> availableActions,
+            bool captureTrace = false)
         {
             var stopwatch = Stopwatch.StartNew();
 
@@ -203,8 +238,13 @@ namespace GoapSandbox.GOAP
 
             var openHeap = new PlanNodeMinHeap();
             var bestCostByState = new Dictionary<WorldState, float>();
+            List<SearchTraceNode> trace = captureTrace ? new List<SearchTraceNode>(32) : null;
+            Dictionary<int, SearchTraceNode> traceById = captureTrace ? new Dictionary<int, SearchTraceNode>(32) : null;
+            int nextNodeId = 0;
 
             var startNode = new PlanNode(
+                nextNodeId++,
+                0,
                 currentState.Clone(),
                 null,
                 null,
@@ -227,9 +267,31 @@ namespace GoapSandbox.GOAP
 
                 nodesExpanded++;
 
+                if (captureTrace && trace.Count < 32)
+                {
+                    int parentId = current.Parent != null ? current.Parent.Id : -1;
+                    string actionName = current.Action != null ? current.Action.Name : "START";
+                    var tn = new SearchTraceNode(current.Id, parentId, actionName, current.G, current.H, current.Depth);
+                    trace.Add(tn);
+                    traceById[tn.Id] = tn;
+                }
+
                 if (current.State.Satisfies(goal.DesiredState))
                 {
                     stopwatch.Stop();
+                    if (captureTrace)
+                    {
+                        PlanNode cursor = current;
+                        while (cursor != null)
+                        {
+                            if (traceById.TryGetValue(cursor.Id, out SearchTraceNode tn))
+                            {
+                                tn.IsOnWinningPath = true;
+                            }
+                            cursor = cursor.Parent;
+                        }
+                    }
+
                     List<GoapAction> plan = ReconstructPlan(current);
                     return new PlanResult(
                         true,
@@ -237,7 +299,8 @@ namespace GoapSandbox.GOAP
                         plan,
                         current.G,
                         nodesExpanded,
-                        stopwatch.Elapsed.TotalMilliseconds);
+                        stopwatch.Elapsed.TotalMilliseconds,
+                        trace);
                 }
 
                 for (int i = 0; i < usableActions.Count; i++)
@@ -258,12 +321,12 @@ namespace GoapSandbox.GOAP
 
                     bestCostByState[nextState] = nextG;
                     float h = nextState.CountUnsatisfied(goal.DesiredState);
-                    openHeap.Push(new PlanNode(nextState, entry.Action, current, nextG, h));
+                    openHeap.Push(new PlanNode(nextNodeId++, current.Depth + 1, nextState, entry.Action, current, nextG, h));
                 }
             }
 
             stopwatch.Stop();
-            return new PlanResult(false, goal, Array.Empty<GoapAction>(), 0f, nodesExpanded, stopwatch.Elapsed.TotalMilliseconds);
+            return new PlanResult(false, goal, Array.Empty<GoapAction>(), 0f, nodesExpanded, stopwatch.Elapsed.TotalMilliseconds, trace);
         }
 
         private static List<GoapAction> ReconstructPlan(PlanNode goalNode)

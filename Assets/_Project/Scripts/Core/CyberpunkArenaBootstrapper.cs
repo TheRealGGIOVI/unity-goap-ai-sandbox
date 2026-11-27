@@ -24,6 +24,7 @@ namespace GoapSandbox.Core
         [SerializeField] private GameObject guardPrefab = null;
         [SerializeField] private GameObject dronePrefab = null;
         [SerializeField] private GameObject heavyPrefab = null;
+        [SerializeField] private GameObject bossPrefab = null;
 
         private Shader _urpLit;
         private Shader _gridShader;
@@ -36,11 +37,23 @@ namespace GoapSandbox.Core
         private CyberpunkVFXManager _vfx;
         private Texture2D _gridTexture;
         private Transform _intruderTransform;
+        private IntruderController _intruderController;
         private Camera _mainCam;
         private Vector3 _baseCameraPos = new Vector3(0f, 23f, -18f);
         private Quaternion _baseCameraRot;
         private Vector3 _cameraCurrentOffset;
         private float _orbitAngleDeg = 22f;
+        private int _endlessRunSeed = 4242;
+        private Light _dirLight;
+        private float _baseDirLightIntensity = -1f;
+
+        private Transform _activeAmmoStation;
+        private Transform _activeShieldStation;
+        private Transform _activeMedStation;
+        private List<Transform> _activeCovers = new List<Transform>();
+        private List<Transform> _activeWaypoints = new List<Transform>();
+        private List<TacticalGoapAgent> _activeAgents = new List<TacticalGoapAgent>();
+        private int _dynamicSpawnSeq;
 
         private readonly List<Material> _cachedMaterials = new List<Material>();
         private Material _floorMat;
@@ -63,6 +76,9 @@ namespace GoapSandbox.Core
         private Material _guardArmorMat;
         private Material _heavyBodyMat;
         private Material _heavyDarkMat;
+        private Material _bossChassisMat;
+        private Material _bossAccentMat;
+        private Material _bossCoreMat;
 
         private void Awake()
         {
@@ -84,6 +100,7 @@ namespace GoapSandbox.Core
 
             _levelManager = gameObject.AddComponent<LevelManager>();
             _levelManager.OnLoadSectorRequested += StartPlayableSector;
+            _levelManager.OnStartEndlessRequested += StartEndlessWave;
             _levelManager.OnReturnToMenuRequested += EnterMainMenuShowcase;
 
             _hud = gameObject.AddComponent<CyberpunkHUDController>();
@@ -175,6 +192,9 @@ namespace GoapSandbox.Core
             _guardArmorMat = CreateMaterial(new Color(0.05f, 0.82f, 0.95f), 1.35f);
             _heavyBodyMat = CreateMaterial(new Color(0.18f, 0.20f, 0.28f), 0.45f);
             _heavyDarkMat = CreateMaterial(new Color(0.10f, 0.11f, 0.16f));
+            _bossChassisMat = CreateMaterial(new Color(0.14f, 0.10f, 0.20f), 0.55f);
+            _bossAccentMat = CreateMaterial(new Color(0.24f, 0.08f, 0.22f), 0.85f);
+            _bossCoreMat = CreateMaterial(new Color(1.0f, 0.12f, 0.45f), 2.8f);
         }
 
         private void EnterMainMenuShowcase()
@@ -189,10 +209,21 @@ namespace GoapSandbox.Core
         {
             _menu.HideAllMenus();
             _hud.SetHudVisible(true);
-            BuildSectorInternal(sector, showcaseMode: false);
+            BuildSectorInternal(sector, showcaseMode: false, isEndless: false);
         }
 
-        private void BuildSectorInternal(int sector, bool showcaseMode)
+        private void StartEndlessWave(int wave)
+        {
+            if (wave <= 1)
+            {
+                _endlessRunSeed = System.Environment.TickCount & 0x7FFFFFFF;
+            }
+            _menu.HideAllMenus();
+            _hud.SetHudVisible(true);
+            BuildSectorInternal(wave, showcaseMode: false, isEndless: true);
+        }
+
+        private void BuildSectorInternal(int sector, bool showcaseMode, bool isEndless = false)
         {
             if (_levelRoot != null)
             {
@@ -201,7 +232,8 @@ namespace GoapSandbox.Core
                 Destroy(_levelRoot);
             }
 
-            _levelRoot = new GameObject($"Sector_{sector:00}");
+            _dynamicSpawnSeq = 0;
+            _levelRoot = new GameObject(isEndless ? $"EndlessWave_{sector:00}" : $"Sector_{sector:00}");
 
             // Static geometry parent for runtime NavMesh baking
             GameObject navRoot = new GameObject("NavGeometryRoot");
@@ -219,33 +251,84 @@ namespace GoapSandbox.Core
             obstacles.Add(shieldStation);
             obstacles.Add(medStation);
 
-            SectorBlueprint blueprint = SectorLayouts.GetSector(sector);
+            SectorBlueprint blueprint = isEndless
+                ? SectorLayouts.BuildEndlessWave(sector, _endlessRunSeed)
+                : SectorLayouts.GetSector(sector);
             BuildLayoutObstacles(blueprint, navRoot.transform, obstacles, coverBlocks);
 
             // Bake runtime NavMesh BEFORE spawning NavMeshAgents
             _navBaker.Bake(navRoot.transform, obstacles);
 
             IntruderController intruder = CreateIntruder(new Vector3(0f, 1f, -12f));
+            _intruderController = intruder;
             _intruderTransform = intruder.transform;
             if (showcaseMode)
             {
                 intruder.gameObject.SetActive(false);
             }
 
+            bool blackout = !showcaseMode && GameSettings.MutatorBlackout;
+            ApplyAtmosphereSettings(blackout, intruder.transform);
+
             List<LaserSecurityDoor> doors = SpawnLayoutDoors(blueprint, intruder.transform);
+            List<CyberVent> vents = SpawnLayoutVents(blueprint, intruder.transform);
             List<HackTerminal> terminals = BuildLayoutTerminals(blueprint, intruder.transform);
             ExtractionZone extraction = CreateExtractionZone(new Vector3(0f, 0.08f, -12f), intruder.transform);
 
             List<Transform> waypoints = CreateLayoutWaypoints(blueprint);
             List<TacticalGoapAgent> agents = SpawnLayoutAgents(blueprint, intruder.transform, ammoStation, shieldStation, medStation, coverBlocks, waypoints);
             List<SecurityTurret> turrets = SpawnLayoutTurrets(blueprint, intruder.transform, agents);
+            List<SecurityCamera> cameras = SpawnLayoutCameras(blueprint, intruder.transform, agents);
 
-            intruder.SetSectorEntities(agents, turrets, doors);
+            _activeAmmoStation = ammoStation;
+            _activeShieldStation = shieldStation;
+            _activeMedStation = medStation;
+            _activeCovers = coverBlocks;
+            _activeWaypoints = waypoints;
+            _activeAgents = agents;
+
+            intruder.SetSectorEntities(agents, turrets, doors, cameras);
 
             if (!showcaseMode)
             {
-                _levelManager.BeginSector(sector, terminals, extraction, intruder, agents, turrets);
-                _hud.Initialize(agents, intruder, _levelManager, terminals, turrets, doors);
+                _levelManager.BeginSector(sector, terminals, extraction, intruder, agents, turrets, doors, cameras, isEndless, isEndless ? sector : 0);
+                _hud.Initialize(agents, intruder, _levelManager, terminals, turrets, doors, cameras, vents, blueprint, arch => SpawnRuntimeAgent(arch));
+            }
+        }
+
+        private void ApplyAtmosphereSettings(bool blackout, Transform intruderTransform)
+        {
+            if (_dirLight == null)
+            {
+                Light[] lights = FindObjectsByType<Light>();
+                for (int i = 0; i < lights.Length; i++)
+                {
+                    if (lights[i].type == LightType.Directional)
+                    {
+                        _dirLight = lights[i];
+                        _baseDirLightIntensity = _dirLight.intensity;
+                        break;
+                    }
+                }
+            }
+
+            if (_dirLight != null && _baseDirLightIntensity >= 0f)
+            {
+                _dirLight.intensity = blackout ? Mathf.Min(0.14f, _baseDirLightIntensity * 0.2f) : _baseDirLightIntensity;
+            }
+
+            RenderSettings.fogDensity = blackout ? 0.022f : 0.011f;
+
+            if (blackout && intruderTransform != null)
+            {
+                GameObject torch = new GameObject("NetrunnerVisorLight");
+                torch.transform.SetParent(intruderTransform, false);
+                torch.transform.localPosition = new Vector3(0f, 1.4f, 0.4f);
+                Light pt = torch.AddComponent<Light>();
+                pt.type = LightType.Point;
+                pt.color = new Color(0.18f, 0.90f, 1f);
+                pt.range = 10.5f;
+                pt.intensity = 4.6f;
             }
         }
 
@@ -426,6 +509,100 @@ namespace GoapSandbox.Core
             return turrets;
         }
 
+        private List<SecurityCamera> SpawnLayoutCameras(SectorBlueprint bp, Transform intruder, List<TacticalGoapAgent> agents)
+        {
+            var cams = new List<SecurityCamera>(bp.Cameras.Count);
+            for (int i = 0; i < bp.Cameras.Count; i++)
+            {
+                CameraDef c = bp.Cameras[i];
+                GameObject obj = new GameObject($"SecurityCamera_{i + 1}");
+                obj.transform.SetParent(_levelRoot.transform, false);
+                obj.transform.position = c.Position;
+
+                SecurityCamera cam = obj.AddComponent<SecurityCamera>();
+                cam.Initialize(intruder, agents, c.BaseYaw, c.SweepAngle, c.Range);
+                cams.Add(cam);
+            }
+            return cams;
+        }
+
+        private List<CyberVent> SpawnLayoutVents(SectorBlueprint bp, Transform intruder)
+        {
+            var vents = new List<CyberVent>(bp.Vents.Count * 2);
+            for (int i = 0; i < bp.Vents.Count; i++)
+            {
+                VentPairDef vp = bp.Vents[i];
+                GameObject objA = new GameObject($"CyberVent_{i + 1}A");
+                objA.transform.SetParent(_levelRoot.transform, false);
+                objA.transform.position = vp.PointA;
+                CyberVent ventA = objA.AddComponent<CyberVent>();
+
+                GameObject objB = new GameObject($"CyberVent_{i + 1}B");
+                objB.transform.SetParent(_levelRoot.transform, false);
+                objB.transform.position = vp.PointB;
+                CyberVent ventB = objB.AddComponent<CyberVent>();
+
+                ventA.Initialize(intruder, ventB);
+                ventB.Initialize(intruder, ventA);
+                vents.Add(ventA);
+                vents.Add(ventB);
+            }
+            return vents;
+        }
+
+        private void HandleBossSummonDrones(TacticalGoapAgent boss)
+        {
+            if (boss == null || _levelRoot == null) return;
+
+            CyberpunkVFXManager.Instance?.SpawnShockwave(boss.transform.position, new Color(1f, 0.16f, 0.56f), 7.5f, 0.55f);
+            Vector3[] offsets = new Vector3[] { new Vector3(-2.4f, 0f, 1.2f), new Vector3(2.4f, 0f, 1.2f) };
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                Vector3 raw = boss.transform.position + offsets[i];
+                Vector3 spawnPos = new Vector3(Mathf.Clamp(raw.x, -12.5f, 12.5f), 1f, Mathf.Clamp(raw.z, -12.5f, 12.5f));
+                SpawnRuntimeAgentAt(AgentArchetype.DroneScout, spawnPos, $"BOSS-DRONE-{++_dynamicSpawnSeq:00}");
+            }
+        }
+
+        public TacticalGoapAgent SpawnRuntimeAgent(AgentArchetype archetype)
+        {
+            Vector3 spawnPos = new Vector3(UnityEngine.Random.Range(-8.5f, 8.5f), 1f, UnityEngine.Random.Range(1.5f, 9.5f));
+            string prefix = archetype == AgentArchetype.OmegaWardenBoss
+                ? "LAB-BOSS"
+                : (archetype == AgentArchetype.DroneScout
+                    ? "LAB-DRONE"
+                    : (archetype == AgentArchetype.HeavyEnforcer ? "LAB-HEAVY" : "LAB-GUARD"));
+            return SpawnRuntimeAgentAt(archetype, spawnPos, $"{prefix}-{++_dynamicSpawnSeq:00}");
+        }
+
+        private TacticalGoapAgent SpawnRuntimeAgentAt(AgentArchetype archetype, Vector3 spawnPos, string id)
+        {
+            if (_levelRoot == null || _intruderTransform == null) return null;
+
+            TacticalGoapAgent agent = CreateAgent(
+                id,
+                archetype,
+                spawnPos,
+                _intruderTransform,
+                _activeAmmoStation,
+                _activeShieldStation,
+                _activeMedStation,
+                _activeCovers,
+                _activeWaypoints);
+
+            if (archetype == AgentArchetype.OmegaWardenBoss)
+            {
+                agent.OnBossSummonDrones += HandleBossSummonDrones;
+            }
+
+            if (!_activeAgents.Contains(agent)) _activeAgents.Add(agent);
+            _levelManager?.RegisterDynamicAgent(agent);
+            _intruderController?.RegisterDynamicAgent(agent);
+            _hud?.RegisterDynamicAgent(agent);
+            CyberpunkVFXManager.Instance?.SpawnShockwave(spawnPos, new Color(0.05f, 0.90f, 1f), 4.0f, 0.4f);
+            return agent;
+        }
+
         private Transform CreateStation(string name, Transform parent, Vector3 pos, Color neonColor)
         {
             GameObject obj = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -551,6 +728,19 @@ namespace GoapSandbox.Core
                     CyberCharacterBuilder.BuildHeavyVisual(obj.transform, _heavyBodyMat, _heavyDarkMat, _heavyVisorMat, out muzzlePoint);
                 }
             }
+            else if (archetype == AgentArchetype.OmegaWardenBoss)
+            {
+                col.radius = 0.72f;
+                col.height = 2.4f;
+                if (bossPrefab != null)
+                {
+                    Instantiate(bossPrefab, obj.transform, false);
+                }
+                else
+                {
+                    CyberCharacterBuilder.BuildBossVisual(obj.transform, _bossChassisMat, _bossAccentMat, _bossCoreMat, out muzzlePoint);
+                }
+            }
             else
             {
                 col.radius = 0.42f;
@@ -568,6 +758,10 @@ namespace GoapSandbox.Core
             TacticalGoapAgent agent = obj.AddComponent<TacticalGoapAgent>();
             obj.AddComponent<VisionConeVisualizer>();
             agent.Configure(id, archetype, target, ammo, shield, med, covers, waypoints, muzzlePoint);
+            if (archetype == AgentArchetype.OmegaWardenBoss)
+            {
+                agent.OnBossSummonDrones += HandleBossSummonDrones;
+            }
             return agent;
         }
 
