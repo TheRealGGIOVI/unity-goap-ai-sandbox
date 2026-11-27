@@ -40,6 +40,10 @@ namespace GoapSandbox.EditorTools
             {
                 Directory.CreateDirectory(WebGLOutputDir);
             }
+            else
+            {
+                ClearReadOnlyAttributes(WebGLOutputDir);
+            }
 
             var options = new BuildPlayerOptions
             {
@@ -73,6 +77,10 @@ namespace GoapSandbox.EditorTools
             {
                 Directory.CreateDirectory(WindowsOutputDir);
             }
+            else
+            {
+                ClearReadOnlyAttributes(WindowsOutputDir);
+            }
 
             var options = new BuildPlayerOptions
             {
@@ -98,6 +106,7 @@ namespace GoapSandbox.EditorTools
 
         private static void ApplyCommonReleaseSettings()
         {
+            ClearReadOnlyAndDeleteDir("Temp/BurstOutput");
             EnsureBuildSceneConfigured();
             EnsureCoreShadersIncluded();
 
@@ -107,6 +116,44 @@ namespace GoapSandbox.EditorTools
             PlayerSettings.defaultScreenHeight = 720;
             PlayerSettings.fullScreenMode = FullScreenMode.FullScreenWindow;
             PlayerSettings.resizableWindow = true;
+        }
+
+        private static void ClearReadOnlyAttributes(string relativeDir)
+        {
+            try
+            {
+                if (!Directory.Exists(relativeDir)) return;
+                var rootInfo = new DirectoryInfo(relativeDir);
+                rootInfo.Attributes &= ~FileAttributes.ReadOnly;
+
+                foreach (DirectoryInfo dir in rootInfo.GetDirectories("*", SearchOption.AllDirectories))
+                {
+                    dir.Attributes &= ~FileAttributes.ReadOnly;
+                }
+
+                foreach (FileInfo file in rootInfo.GetFiles("*", SearchOption.AllDirectories))
+                {
+                    file.Attributes &= ~FileAttributes.ReadOnly;
+                }
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogWarning($"[WebGLBuildPipeline] Could not clear ReadOnly attributes on '{relativeDir}': {ex.Message}");
+            }
+        }
+
+        private static void ClearReadOnlyAndDeleteDir(string relativeDir)
+        {
+            try
+            {
+                if (!Directory.Exists(relativeDir)) return;
+                ClearReadOnlyAttributes(relativeDir);
+                Directory.Delete(relativeDir, true);
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogWarning($"[WebGLBuildPipeline] Could not clean '{relativeDir}': {ex.Message}");
+            }
         }
 
         private static void EnsureCoreShadersIncluded()
