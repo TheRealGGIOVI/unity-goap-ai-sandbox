@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using GoapSandbox.Actions;
 using GoapSandbox.Audio;
 using GoapSandbox.Core;
+using GoapSandbox.Gameplay;
 using GoapSandbox.GOAP;
 using GoapSandbox.VFX;
 using UnityEngine;
@@ -47,7 +48,7 @@ namespace GoapSandbox.Agents
         public WorldState CurrentBeliefs { get; private set; } = new WorldState();
         public PlanResult LastPlan { get; private set; }
         public GoapAction CurrentAction { get; private set; }
-        public IReadOnlyList<GoapAction> RemainingPlan => _planQueue.ToArray();
+        public Queue<GoapAction> RemainingPlan => _planQueue;
 
         private AgentMotor _motor;
         private AgentSensors _sensors;
@@ -61,6 +62,8 @@ namespace GoapSandbox.Agents
         private float _empStunTimer;
         private bool _tacticalCoverClaimed;
         private LineRenderer _laserBeam;
+        private Material _laserMat;
+        private Transform _droneRing;
         private float _laserTimer;
         private static readonly List<TacticalGoapAgent> ActiveAgents = new List<TacticalGoapAgent>();
 
@@ -86,6 +89,7 @@ namespace GoapSandbox.Agents
 
             if (_motor == null) _motor = GetComponent<AgentMotor>();
             if (_sensors == null) _sensors = GetComponent<AgentSensors>();
+            _droneRing = transform.Find("DroneRing");
 
             ApplyArchetypeStats();
             _sensors.SetTarget(target);
@@ -176,6 +180,12 @@ namespace GoapSandbox.Agents
 
         private void OnDisable() => ActiveAgents.Remove(this);
 
+        private void OnDestroy()
+        {
+            if (_sensors != null) _sensors.OnIntruderDetected -= HandleSensorDetection;
+            if (_laserMat != null) Destroy(_laserMat);
+        }
+
         private void Update()
         {
             if (IsNeutralized) return;
@@ -191,6 +201,12 @@ namespace GoapSandbox.Agents
                 }
             }
 
+            if (!LevelManager.IsMatchActive)
+            {
+                _motor.Stop();
+                return;
+            }
+
             if (_empStunTimer > 0f)
             {
                 _empStunTimer -= dt;
@@ -200,6 +216,11 @@ namespace GoapSandbox.Agents
                     ForceReplan();
                 }
                 return;
+            }
+
+            if (_droneRing != null)
+            {
+                _droneRing.Rotate(Vector3.up, 180f * dt, Space.Self);
             }
 
             _sensors.TickSensors(dt, false);
@@ -617,7 +638,8 @@ namespace GoapSandbox.Agents
             _laserBeam.positionCount = 2;
             _laserBeam.startWidth = 0.16f;
             _laserBeam.endWidth = 0.06f;
-            _laserBeam.material = new Material(Shader.Find("Sprites/Default"));
+            _laserMat = new Material(Shader.Find("Sprites/Default"));
+            _laserBeam.sharedMaterial = _laserMat;
             _laserBeam.startColor = new Color(1f, 0.2f, 0.45f, 1f);
             _laserBeam.endColor = new Color(1f, 0.7f, 0.2f, 1f);
         }

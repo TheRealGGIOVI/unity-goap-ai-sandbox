@@ -6,8 +6,8 @@ using UnityEngine.Rendering.Universal;
 namespace GoapSandbox.VFX
 {
     /// <summary>
-    /// Configures URP Post-Processing (ACES Tonemapping, Bloom, Vignette, Chromatic Aberration)
-    /// and spawns procedural Cyberpunk shockwave rings and spark particle bursts.
+    /// Configures URP Post-Processing (ACES Tonemapping, Bloom, Vignette, Chromatic Aberration),
+    /// camera trauma shake, and pooled-material Cyberpunk shockwaves & spark bursts.
     /// </summary>
     public sealed class CyberpunkVFXManager : MonoBehaviour
     {
@@ -25,8 +25,10 @@ namespace GoapSandbox.VFX
         private readonly List<ActiveShockwave> _shockwaves = new List<ActiveShockwave>();
         private ChromaticAberration _chromatic;
         private float _chromaticPulse;
-        private Shader _spriteShader;
+        private float _cameraTrauma;
+        private Material _sharedVfxMaterial;
         private Volume _globalVolume;
+        private VolumeProfile _volumeProfile;
 
         private const float BaseChromatic = 0.05f;
 
@@ -38,12 +40,14 @@ namespace GoapSandbox.VFX
                 return;
             }
             Instance = this;
-            _spriteShader = Shader.Find("Sprites/Default");
+            _sharedVfxMaterial = new Material(Shader.Find("Sprites/Default"));
         }
 
         private void OnDestroy()
         {
             if (Instance == this) Instance = null;
+            if (_sharedVfxMaterial != null) Destroy(_sharedVfxMaterial);
+            if (_volumeProfile != null) Destroy(_volumeProfile);
         }
 
         public void SetupPostProcessing(Camera cam)
@@ -67,14 +71,14 @@ namespace GoapSandbox.VFX
             _globalVolume.weight = 1f;
             _globalVolume.priority = 10f;
 
-            VolumeProfile profile = ScriptableObject.CreateInstance<VolumeProfile>();
-            _globalVolume.profile = profile;
+            _volumeProfile = ScriptableObject.CreateInstance<VolumeProfile>();
+            _globalVolume.profile = _volumeProfile;
 
-            Tonemapping tonemap = profile.Add<Tonemapping>(true);
+            Tonemapping tonemap = _volumeProfile.Add<Tonemapping>(true);
             tonemap.mode.overrideState = true;
             tonemap.mode.value = TonemappingMode.ACES;
 
-            Bloom bloom = profile.Add<Bloom>(true);
+            Bloom bloom = _volumeProfile.Add<Bloom>(true);
             bloom.threshold.overrideState = true;
             bloom.threshold.value = 0.85f;
             bloom.intensity.overrideState = true;
@@ -82,13 +86,13 @@ namespace GoapSandbox.VFX
             bloom.scatter.overrideState = true;
             bloom.scatter.value = 0.65f;
 
-            Vignette vignette = profile.Add<Vignette>(true);
+            Vignette vignette = _volumeProfile.Add<Vignette>(true);
             vignette.intensity.overrideState = true;
             vignette.intensity.value = 0.26f;
             vignette.smoothness.overrideState = true;
             vignette.smoothness.value = 0.42f;
 
-            _chromatic = profile.Add<ChromaticAberration>(true);
+            _chromatic = _volumeProfile.Add<ChromaticAberration>(true);
             _chromatic.intensity.overrideState = true;
             _chromatic.intensity.value = BaseChromatic;
         }
@@ -96,6 +100,24 @@ namespace GoapSandbox.VFX
         public void TriggerChromaticPulse(float peakIntensity = 0.45f)
         {
             _chromaticPulse = Mathf.Max(_chromaticPulse, peakIntensity);
+        }
+
+        public void TriggerCameraShake(float trauma)
+        {
+            _cameraTrauma = Mathf.Clamp01(_cameraTrauma + trauma);
+        }
+
+        public Vector3 SampleCameraShakeOffset(float deltaTime)
+        {
+            if (_cameraTrauma <= 0.001f) return Vector3.zero;
+
+            float shake = _cameraTrauma * _cameraTrauma * 0.45f;
+            _cameraTrauma = Mathf.Max(0f, _cameraTrauma - deltaTime * 1.9f);
+
+            float t = Time.unscaledTime * 32f;
+            float ox = (Mathf.PerlinNoise(t, 0.37f) - 0.5f) * 2f * shake;
+            float oz = (Mathf.PerlinNoise(0.73f, t) - 0.5f) * 2f * shake;
+            return new Vector3(ox, 0f, oz);
         }
 
         public void SpawnShockwave(Vector3 origin, Color color, float maxRadius, float duration = 0.65f)
@@ -112,7 +134,7 @@ namespace GoapSandbox.VFX
             lr.endWidth = 0.14f;
             lr.shadowCastingMode = ShadowCastingMode.Off;
             lr.receiveShadows = false;
-            lr.material = new Material(_spriteShader);
+            lr.sharedMaterial = _sharedVfxMaterial;
             lr.startColor = color;
             lr.endColor = color;
 
@@ -152,7 +174,7 @@ namespace GoapSandbox.VFX
             shape.radius = 0.25f;
 
             ParticleSystemRenderer psRenderer = psObj.GetComponent<ParticleSystemRenderer>();
-            psRenderer.material = new Material(_spriteShader);
+            psRenderer.sharedMaterial = _sharedVfxMaterial;
             psRenderer.shadowCastingMode = ShadowCastingMode.Off;
             psRenderer.receiveShadows = false;
 

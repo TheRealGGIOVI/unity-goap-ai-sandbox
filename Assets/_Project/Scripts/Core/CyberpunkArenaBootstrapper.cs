@@ -6,6 +6,7 @@ using GoapSandbox.Gameplay;
 using GoapSandbox.UI;
 using GoapSandbox.VFX;
 using UnityEngine;
+using UnityEngine.AI;
 
 namespace GoapSandbox.Core
 {
@@ -24,18 +25,35 @@ namespace GoapSandbox.Core
         private CyberpunkHUDController _hud;
         private CyberpunkVFXManager _vfx;
         private Texture2D _gridTexture;
+        private Transform _intruderTransform;
+        private Camera _mainCam;
+        private Vector3 _baseCameraPos = new Vector3(0f, 23f, -18f);
+        private Vector3 _cameraCurrentOffset;
+
+        private readonly List<Material> _cachedMaterials = new List<Material>();
+        private Material _floorMat;
+        private Material _wallMat;
+        private Material _wallTrimMat;
+        private Material _coverMat;
+        private Material _cyanTrimMat;
+        private Material _magentaTrimMat;
+        private Material _pedestalMat;
+        private Material _droneRingMat;
+        private Material _heavyVisorMat;
+        private Material _guardVisorMat;
 
         private void Awake()
         {
             Application.targetFrameRate = -1;
             _urpLit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
             _gridTexture = CreateCyberpunkGridTexture();
+            InitSharedMaterials();
 
             SetupCamera();
 
             gameObject.AddComponent<CyberpunkAudioSynth>();
             _vfx = gameObject.AddComponent<CyberpunkVFXManager>();
-            _vfx.SetupPostProcessing(Camera.main);
+            _vfx.SetupPostProcessing(_mainCam);
 
             _navBaker = gameObject.AddComponent<RuntimeNavMeshBaker>();
 
@@ -46,10 +64,60 @@ namespace GoapSandbox.Core
             BuildSector(1);
         }
 
+        private void OnDestroy()
+        {
+            for (int i = 0; i < _cachedMaterials.Count; i++)
+            {
+                if (_cachedMaterials[i] != null) Destroy(_cachedMaterials[i]);
+            }
+            _cachedMaterials.Clear();
+
+            if (_gridTexture != null) Destroy(_gridTexture);
+        }
+
+        private void LateUpdate()
+        {
+            if (_mainCam == null) return;
+
+            Vector3 desiredOffset = Vector3.zero;
+            if (_intruderTransform != null)
+            {
+                desiredOffset = new Vector3(
+                    Mathf.Clamp(_intruderTransform.position.x * 0.16f, -2.2f, 2.2f),
+                    0f,
+                    Mathf.Clamp(_intruderTransform.position.z * 0.16f, -2.2f, 2.2f));
+            }
+
+            _cameraCurrentOffset = Vector3.Lerp(_cameraCurrentOffset, desiredOffset, Time.deltaTime * 5f);
+            Vector3 shake = _vfx != null ? _vfx.SampleCameraShakeOffset(Time.deltaTime) : Vector3.zero;
+            _mainCam.transform.position = _baseCameraPos + _cameraCurrentOffset + shake;
+        }
+
+        private void InitSharedMaterials()
+        {
+            _floorMat = new Material(_urpLit);
+            _floorMat.mainTexture = _gridTexture;
+            _floorMat.mainTextureScale = new Vector2(15f, 15f);
+            _floorMat.color = Color.white;
+            _cachedMaterials.Add(_floorMat);
+
+            _wallMat = CreateMaterial(new Color(0.09f, 0.11f, 0.17f));
+            _wallTrimMat = CreateMaterial(new Color(0.2f, 0.45f, 0.9f), 2.0f);
+            _coverMat = CreateMaterial(new Color(0.14f, 0.16f, 0.24f));
+            _cyanTrimMat = CreateMaterial(new Color(0.05f, 0.8f, 1f), 2.0f);
+            _magentaTrimMat = CreateMaterial(new Color(0.95f, 0.15f, 0.55f), 2.0f);
+            _pedestalMat = CreateMaterial(new Color(0.14f, 0.16f, 0.22f));
+            _droneRingMat = CreateMaterial(new Color(0.15f, 0.9f, 1f), 2.0f);
+            _heavyVisorMat = CreateMaterial(new Color(1f, 0.2f, 0.32f), 2.8f);
+            _guardVisorMat = CreateMaterial(new Color(1f, 0.9f, 0.2f), 2.5f);
+        }
+
         private void BuildSector(int sector)
         {
             if (_levelRoot != null)
             {
+                // Disable synchronously so old colliders & ActiveAgents clear before NavMesh bake & spawn.
+                _levelRoot.SetActive(false);
                 Destroy(_levelRoot);
             }
 
@@ -71,7 +139,7 @@ namespace GoapSandbox.Core
             obstacles.Add(shieldStation);
             obstacles.Add(medStation);
 
-            Transform centerCover = CreateNeonBlock("TacticalCover_Center", navRoot.transform, new Vector3(0f, 1.1f, 2f), new Vector3(4.2f, 2.2f, 1.2f), new Color(0.14f, 0.16f, 0.24f), new Color(0.05f, 0.8f, 1f));
+            Transform centerCover = CreateNeonBlock("TacticalCover_Center", navRoot.transform, new Vector3(0f, 1.1f, 2f), new Vector3(4.2f, 2.2f, 1.2f), _coverMat, _cyanTrimMat);
             obstacles.Add(centerCover);
             coverBlocks.Add(centerCover);
 
@@ -81,6 +149,7 @@ namespace GoapSandbox.Core
             _navBaker.Bake(navRoot.transform, obstacles);
 
             IntruderController intruder = CreateIntruder(new Vector3(0f, 1f, -12f));
+            _intruderTransform = intruder.transform;
             List<HackTerminal> terminals = BuildSectorTerminals(sector, intruder.transform);
             ExtractionZone extraction = CreateExtractionZone(new Vector3(0f, 0.08f, -12f), intruder.transform);
 
@@ -96,12 +165,12 @@ namespace GoapSandbox.Core
 
         private void SetupCamera()
         {
-            Camera cam = Camera.main;
-            if (cam == null) return;
+            _mainCam = Camera.main;
+            if (_mainCam == null) return;
 
-            cam.transform.position = new Vector3(0f, 23f, -18f);
-            cam.transform.LookAt(new Vector3(0f, 0f, 0.5f));
-            cam.backgroundColor = new Color(0.02f, 0.03f, 0.07f);
+            _mainCam.transform.position = _baseCameraPos;
+            _mainCam.transform.LookAt(new Vector3(0f, 0f, 0.5f));
+            _mainCam.backgroundColor = new Color(0.02f, 0.03f, 0.07f);
         }
 
         private void BuildArenaFloorAndWalls(Transform navRoot, List<Transform> obstacles)
@@ -110,29 +179,18 @@ namespace GoapSandbox.Core
             floor.name = "ArenaFloor";
             floor.transform.SetParent(navRoot, false);
             floor.transform.localScale = new Vector3(3f, 1f, 3f);
+            floor.GetComponent<Renderer>().sharedMaterial = _floorMat;
 
-            Material floorMat = new Material(_urpLit);
-            floorMat.mainTexture = _gridTexture;
-            floorMat.mainTextureScale = new Vector2(15f, 15f);
-            floorMat.color = Color.white;
-            floor.GetComponent<Renderer>().material = floorMat;
-
-            Color wallColor = new Color(0.09f, 0.11f, 0.17f);
-            Color wallTrim = new Color(0.2f, 0.45f, 0.9f);
-            obstacles.Add(CreateNeonBlock("Wall_North", navRoot, new Vector3(0f, 1f, 14.5f), new Vector3(30f, 2f, 1f), wallColor, wallTrim));
-            obstacles.Add(CreateNeonBlock("Wall_South", navRoot, new Vector3(0f, 1f, -14.5f), new Vector3(30f, 2f, 1f), wallColor, wallTrim));
-            obstacles.Add(CreateNeonBlock("Wall_East", navRoot, new Vector3(14.5f, 1f, 0f), new Vector3(1f, 2f, 30f), wallColor, wallTrim));
-            obstacles.Add(CreateNeonBlock("Wall_West", navRoot, new Vector3(-14.5f, 1f, 0f), new Vector3(1f, 2f, 30f), wallColor, wallTrim));
+            obstacles.Add(CreateNeonBlock("Wall_North", navRoot, new Vector3(0f, 1f, 14.5f), new Vector3(30f, 2f, 1f), _wallMat, _wallTrimMat));
+            obstacles.Add(CreateNeonBlock("Wall_South", navRoot, new Vector3(0f, 1f, -14.5f), new Vector3(30f, 2f, 1f), _wallMat, _wallTrimMat));
+            obstacles.Add(CreateNeonBlock("Wall_East", navRoot, new Vector3(14.5f, 1f, 0f), new Vector3(1f, 2f, 30f), _wallMat, _wallTrimMat));
+            obstacles.Add(CreateNeonBlock("Wall_West", navRoot, new Vector3(-14.5f, 1f, 0f), new Vector3(1f, 2f, 30f), _wallMat, _wallTrimMat));
         }
 
         private void BuildSectorObstacles(int sector, Transform navRoot, List<Transform> obstacles, List<Transform> coverBlocks)
         {
-            Color blockColor = new Color(0.14f, 0.16f, 0.24f);
-            Color cyanTrim = new Color(0.05f, 0.8f, 1f);
-            Color magentaTrim = new Color(0.95f, 0.15f, 0.55f);
-
-            Transform left = CreateNeonBlock("Cover_Left", navRoot, new Vector3(-6.5f, 1.1f, -2.5f), new Vector3(1.5f, 2.2f, 5f), blockColor, cyanTrim);
-            Transform right = CreateNeonBlock("Cover_Right", navRoot, new Vector3(6.5f, 1.1f, -2.5f), new Vector3(1.5f, 2.2f, 5f), blockColor, cyanTrim);
+            Transform left = CreateNeonBlock("Cover_Left", navRoot, new Vector3(-6.5f, 1.1f, -2.5f), new Vector3(1.5f, 2.2f, 5f), _coverMat, _cyanTrimMat);
+            Transform right = CreateNeonBlock("Cover_Right", navRoot, new Vector3(6.5f, 1.1f, -2.5f), new Vector3(1.5f, 2.2f, 5f), _coverMat, _cyanTrimMat);
             obstacles.Add(left);
             obstacles.Add(right);
             coverBlocks.Add(left);
@@ -140,8 +198,8 @@ namespace GoapSandbox.Core
 
             if (sector >= 2)
             {
-                Transform midLeft = CreateNeonBlock("Cover_MidLeft", navRoot, new Vector3(-4.5f, 1.1f, 5.5f), new Vector3(3.5f, 2.2f, 1.2f), blockColor, magentaTrim);
-                Transform midRight = CreateNeonBlock("Cover_MidRight", navRoot, new Vector3(4.5f, 1.1f, 5.5f), new Vector3(3.5f, 2.2f, 1.2f), blockColor, magentaTrim);
+                Transform midLeft = CreateNeonBlock("Cover_MidLeft", navRoot, new Vector3(-4.5f, 1.1f, 5.5f), new Vector3(3.5f, 2.2f, 1.2f), _coverMat, _magentaTrimMat);
+                Transform midRight = CreateNeonBlock("Cover_MidRight", navRoot, new Vector3(4.5f, 1.1f, 5.5f), new Vector3(3.5f, 2.2f, 1.2f), _coverMat, _magentaTrimMat);
                 obstacles.Add(midLeft);
                 obstacles.Add(midRight);
                 coverBlocks.Add(midLeft);
@@ -150,7 +208,7 @@ namespace GoapSandbox.Core
 
             if (sector >= 3)
             {
-                Transform choke = CreateNeonBlock("Cover_ChokeSouth", navRoot, new Vector3(0f, 1.1f, -6.5f), new Vector3(5f, 2.2f, 1.2f), blockColor, magentaTrim);
+                Transform choke = CreateNeonBlock("Cover_ChokeSouth", navRoot, new Vector3(0f, 1.1f, -6.5f), new Vector3(5f, 2.2f, 1.2f), _coverMat, _magentaTrimMat);
                 obstacles.Add(choke);
                 coverBlocks.Add(choke);
             }
@@ -263,7 +321,13 @@ namespace GoapSandbox.Core
                 basePedestal.transform.SetParent(root.transform, false);
                 basePedestal.transform.localPosition = new Vector3(0f, 0.45f, 0f);
                 basePedestal.transform.localScale = new Vector3(0.95f, 0.45f, 0.95f);
-                basePedestal.GetComponent<Renderer>().material = CreateMaterial(new Color(0.14f, 0.16f, 0.22f));
+                basePedestal.GetComponent<Renderer>().sharedMaterial = _pedestalMat;
+
+                NavMeshObstacle obstacle = root.AddComponent<NavMeshObstacle>();
+                obstacle.shape = NavMeshObstacleShape.Capsule;
+                obstacle.radius = 0.6f;
+                obstacle.height = 1.6f;
+                obstacle.carving = true;
 
                 GameObject head = GameObject.CreatePrimitive(PrimitiveType.Cube);
                 head.name = "TurretHead";
@@ -287,7 +351,7 @@ namespace GoapSandbox.Core
             obj.transform.SetParent(parent, false);
             obj.transform.position = pos;
             obj.transform.localScale = new Vector3(1.6f, 1f, 1.6f);
-            obj.GetComponent<Renderer>().material = CreateMaterial(neonColor, emissionIntensity: 1.8f);
+            obj.GetComponent<Renderer>().sharedMaterial = CreateMaterial(neonColor, emissionIntensity: 1.8f);
 
             GameObject lightObj = new GameObject("NeonLight");
             lightObj.transform.SetParent(obj.transform, false);
@@ -301,14 +365,14 @@ namespace GoapSandbox.Core
             return obj.transform;
         }
 
-        private Transform CreateNeonBlock(string name, Transform parent, Vector3 pos, Vector3 scale, Color color, Color trimColor)
+        private Transform CreateNeonBlock(string name, Transform parent, Vector3 pos, Vector3 scale, Material bodyMat, Material trimMat)
         {
             GameObject obj = GameObject.CreatePrimitive(PrimitiveType.Cube);
             obj.name = name;
             obj.transform.SetParent(parent, false);
             obj.transform.position = pos;
             obj.transform.localScale = scale;
-            obj.GetComponent<Renderer>().material = CreateMaterial(color);
+            obj.GetComponent<Renderer>().sharedMaterial = bodyMat;
 
             GameObject trim = GameObject.CreatePrimitive(PrimitiveType.Cube);
             trim.name = "NeonTrim";
@@ -316,7 +380,7 @@ namespace GoapSandbox.Core
             trim.transform.localPosition = new Vector3(0f, 0.51f, 0f);
             trim.transform.localScale = new Vector3(1.01f, 0.06f, 1.01f);
             Destroy(trim.GetComponent<Collider>());
-            trim.GetComponent<Renderer>().material = CreateMaterial(trimColor, emissionIntensity: 2.0f);
+            trim.GetComponent<Renderer>().sharedMaterial = trimMat;
 
             return obj.transform;
         }
@@ -353,7 +417,6 @@ namespace GoapSandbox.Core
             obj.name = "CyberIntruder";
             obj.transform.SetParent(_levelRoot.transform, false);
             obj.transform.position = spawnPos;
-            obj.GetComponent<Renderer>().material = CreateMaterial(new Color(0.95f, 0.15f, 0.55f), emissionIntensity: 2.0f);
 
             IntruderController controller = obj.AddComponent<IntruderController>();
             controller.AutoWander = false;
@@ -383,7 +446,7 @@ namespace GoapSandbox.Core
                 ring.transform.SetParent(obj.transform, false);
                 ring.transform.localScale = new Vector3(1.45f, 0.08f, 1.45f);
                 Destroy(ring.GetComponent<Collider>());
-                ring.GetComponent<Renderer>().material = CreateMaterial(new Color(0.15f, 0.9f, 1f), emissionIntensity: 2.0f);
+                ring.GetComponent<Renderer>().sharedMaterial = _droneRingMat;
             }
             else if (archetype == AgentArchetype.HeavyEnforcer)
             {
@@ -397,7 +460,7 @@ namespace GoapSandbox.Core
                 visor.transform.localPosition = new Vector3(0f, 0.35f, 0.42f);
                 visor.transform.localScale = new Vector3(0.7f, 0.2f, 0.25f);
                 Destroy(visor.GetComponent<Collider>());
-                visor.GetComponent<Renderer>().material = CreateMaterial(new Color(1f, 0.2f, 0.32f), emissionIntensity: 2.8f);
+                visor.GetComponent<Renderer>().sharedMaterial = _heavyVisorMat;
             }
             else
             {
@@ -410,7 +473,7 @@ namespace GoapSandbox.Core
                 visor.transform.localPosition = new Vector3(0f, 0.35f, 0.4f);
                 visor.transform.localScale = new Vector3(0.6f, 0.18f, 0.25f);
                 Destroy(visor.GetComponent<Collider>());
-                visor.GetComponent<Renderer>().material = CreateMaterial(new Color(1f, 0.9f, 0.2f), emissionIntensity: 2.5f);
+                visor.GetComponent<Renderer>().sharedMaterial = _guardVisorMat;
             }
 
             obj.name = id;
@@ -432,6 +495,7 @@ namespace GoapSandbox.Core
                 mat.EnableKeyword("_EMISSION");
                 mat.SetColor("_EmissionColor", baseColor * emissionIntensity);
             }
+            _cachedMaterials.Add(mat);
             return mat;
         }
 

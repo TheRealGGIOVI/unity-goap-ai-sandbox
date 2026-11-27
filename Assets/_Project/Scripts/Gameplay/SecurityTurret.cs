@@ -40,6 +40,7 @@ namespace GoapSandbox.Gameplay
         private readonly List<TacticalGoapAgent> _agents = new List<TacticalGoapAgent>();
         private Transform _headTransform;
         private Material _headMat;
+        private Material _beamMat;
         private LineRenderer _laserBeam;
         private LineRenderer _sightBeam;
 
@@ -81,6 +82,12 @@ namespace GoapSandbox.Gameplay
             ApplyVisualState();
         }
 
+        private void OnDestroy()
+        {
+            if (_headMat != null) Destroy(_headMat);
+            if (_beamMat != null) Destroy(_beamMat);
+        }
+
         private void Update()
         {
             float dt = Time.deltaTime;
@@ -90,6 +97,8 @@ namespace GoapSandbox.Gameplay
                 _laserTimer -= dt;
                 if (_laserTimer <= 0f && _laserBeam != null) _laserBeam.enabled = false;
             }
+
+            if (!LevelManager.IsMatchActive) return;
 
             UpdateHacking(dt);
 
@@ -298,14 +307,14 @@ namespace GoapSandbox.Gameplay
 
         private void SetupBeams()
         {
-            Shader spriteShader = Shader.Find("Sprites/Default");
+            _beamMat = new Material(Shader.Find("Sprites/Default"));
 
             _laserBeam = gameObject.AddComponent<LineRenderer>();
             _laserBeam.enabled = false;
             _laserBeam.positionCount = 2;
             _laserBeam.startWidth = 0.14f;
             _laserBeam.endWidth = 0.05f;
-            _laserBeam.material = new Material(spriteShader);
+            _laserBeam.sharedMaterial = _beamMat;
 
             GameObject sightObj = new GameObject("TurretSightLaser");
             sightObj.transform.SetParent(transform, false);
@@ -313,7 +322,7 @@ namespace GoapSandbox.Gameplay
             _sightBeam.positionCount = 2;
             _sightBeam.startWidth = 0.04f;
             _sightBeam.endWidth = 0.02f;
-            _sightBeam.material = new Material(spriteShader);
+            _sightBeam.sharedMaterial = _beamMat;
         }
 
         private static Vector3 Flatten(Vector3 v) => new Vector3(v.x, 0f, v.z);

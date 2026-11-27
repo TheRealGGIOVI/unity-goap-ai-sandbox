@@ -20,6 +20,8 @@ namespace GoapSandbox.Gameplay
     /// </summary>
     public sealed class LevelManager : MonoBehaviour
     {
+        public static bool IsMatchActive { get; private set; }
+
         public int CurrentSector { get; private set; } = 1;
         public int MaxSectors => 3;
         public MatchState State { get; private set; } = MatchState.Playing;
@@ -55,6 +57,7 @@ namespace GoapSandbox.Gameplay
 
             CurrentSector = sectorNumber;
             State = MatchState.Playing;
+            IsMatchActive = true;
             HackedCount = 0;
             ElapsedTime = 0f;
             TimesDetected = 0;
@@ -110,7 +113,11 @@ namespace GoapSandbox.Gameplay
             }
         }
 
-        private void OnDestroy() => UnsubscribeAll();
+        private void OnDestroy()
+        {
+            IsMatchActive = false;
+            UnsubscribeAll();
+        }
 
         public void RetrySector() => OnLoadSectorRequested?.Invoke(CurrentSector);
 
@@ -155,6 +162,7 @@ namespace GoapSandbox.Gameplay
         {
             if (State != MatchState.Playing) return;
             State = MatchState.Victory;
+            IsMatchActive = false;
             ComputeScoreAndRank();
             CyberpunkAudioSynth.Instance?.PlayVictory();
         }
@@ -163,6 +171,7 @@ namespace GoapSandbox.Gameplay
         {
             if (State != MatchState.Playing) return;
             State = MatchState.GameOver;
+            IsMatchActive = false;
             ComputeScoreAndRank();
             CyberpunkAudioSynth.Instance?.PlayDefeat();
         }

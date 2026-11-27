@@ -96,10 +96,10 @@ Measured across mixed Guard, DroneScout, and HeavyEnforcer belief snapshots (`50
 
 | Agents | Total Plans | Avg (ms) | P95 (ms) | Max (ms) | Avg Nodes | Throughput (plans/s) |
 |---:|---:|---:|---:|---:|---:|---:|
-| 5 | 250 | 0.0981 | 0.2854 | 3.1502 | 3.8 | 7088 |
-| 10 | 500 | 0.0757 | 0.2774 | 2.3913 | 4.3 | 9543 |
-| 25 | 1250 | 0.0706 | 0.2212 | 3.0439 | 4.3 | 9975 |
-| 50 | 2500 | 0.0737 | 0.2885 | 3.1425 | 4.2 | 9540 |
+| 5 | 250 | 0.0543 | 0.2268 | 0.4720 | 3.7 | 12745 |
+| 10 | 500 | 0.0504 | 0.1977 | 0.7300 | 4.1 | 13224 |
+| 25 | 1250 | 0.1290 | 0.4565 | 6.6711 | 4.1 | 5590 |
+| 50 | 2500 | 0.0364 | 0.1652 | 0.7666 | 4.0 | 19232 |
 
 You can also click **`RUN A* BENCHMARK`** directly inside the game's GOAP Inspector panel to measure performance live on your hardware.
 

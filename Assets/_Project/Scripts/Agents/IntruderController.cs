@@ -71,20 +71,48 @@ namespace GoapSandbox.Agents
         private float _cloakCooldownTimer;
 
         private Renderer _renderer;
-        private Material _material;
-        private Color _baseColor = new Color(0.95f, 0.15f, 0.55f);
-        private Color _cloakColor = new Color(0.15f, 0.95f, 1f, 0.28f);
+        private Material _opaqueMat;
+        private Material _cloakMat;
+        private static readonly Color BaseColor = new Color(0.95f, 0.15f, 0.55f);
+        private static readonly Color CloakColor = new Color(0.15f, 0.95f, 1f, 0.28f);
 
         private void Awake()
         {
             Health = maxHealth;
             Energy = maxEnergy;
             _renderer = GetComponent<Renderer>();
-            if (_renderer != null)
-            {
-                _material = _renderer.material;
-            }
+            InitMaterials();
             PickNewWanderPoint();
+        }
+
+        private void OnDestroy()
+        {
+            if (_opaqueMat != null) Destroy(_opaqueMat);
+            if (_cloakMat != null) Destroy(_cloakMat);
+        }
+
+        private void InitMaterials()
+        {
+            if (_renderer == null) return;
+
+            Shader litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            _opaqueMat = new Material(litShader);
+            _opaqueMat.color = BaseColor;
+            _opaqueMat.EnableKeyword("_EMISSION");
+            _opaqueMat.SetColor("_EmissionColor", BaseColor * 2.0f);
+
+            Shader unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            _cloakMat = new Material(unlitShader);
+            _cloakMat.SetFloat("_Surface", 1f);
+            _cloakMat.SetFloat("_Blend", 0f);
+            _cloakMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            _cloakMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            _cloakMat.SetInt("_ZWrite", 0);
+            _cloakMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            _cloakMat.renderQueue = 3000;
+            _cloakMat.color = CloakColor;
+
+            _renderer.sharedMaterial = _opaqueMat;
         }
 
         public void SetSectorEntities(IReadOnlyList<TacticalGoapAgent> agents, IReadOnlyList<SecurityTurret> turrets)
@@ -106,11 +134,12 @@ namespace GoapSandbox.Agents
 
         public void TakeDamage(float amount)
         {
-            if (Health <= 0f) return;
+            if (!LevelManager.IsMatchActive || Health <= 0f) return;
 
             Health = Mathf.Max(0f, Health - amount);
             OnDamageTaken?.Invoke(amount);
             CyberpunkVFXManager.Instance?.TriggerChromaticPulse(0.42f);
+            CyberpunkVFXManager.Instance?.TriggerCameraShake(0.28f);
             CyberpunkVFXManager.Instance?.SpawnSparks(transform.position + Vector3.up * 0.9f, new Color(1f, 0.2f, 0.4f), 10);
 
             if (Health <= 0f)
@@ -123,7 +152,7 @@ namespace GoapSandbox.Agents
 
         private void Update()
         {
-            if (!CanMove) return;
+            if (!LevelManager.IsMatchActive || !CanMove) return;
 
             float dt = Time.deltaTime;
 
@@ -233,6 +262,7 @@ namespace GoapSandbox.Agents
 
             CyberpunkAudioSynth.Instance?.PlayEmp();
             CyberpunkVFXManager.Instance?.TriggerChromaticPulse(0.35f);
+            CyberpunkVFXManager.Instance?.TriggerCameraShake(0.22f);
             CyberpunkVFXManager.Instance?.SpawnShockwave(transform.position, new Color(0.1f, 0.9f, 1f), empRadius, 0.55f);
 
             for (int i = 0; i < _sectorAgents.Count; i++)
@@ -262,31 +292,9 @@ namespace GoapSandbox.Agents
             IsCloaked = active;
             CyberpunkAudioSynth.Instance?.PlayCloak(active);
 
-            if (_material == null) return;
-
-            if (active)
+            if (_renderer != null)
             {
-                _material.SetFloat("_Surface", 1f);
-                _material.SetFloat("_Blend", 0f);
-                _material.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-                _material.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-                _material.SetInt("_ZWrite", 0);
-                _material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-                _material.renderQueue = 3000;
-                _material.color = _cloakColor;
-                _material.SetColor("_EmissionColor", new Color(0.1f, 0.9f, 1f) * 0.7f);
-            }
-            else
-            {
-                _material.SetFloat("_Surface", 0f);
-                _material.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.One);
-                _material.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.Zero);
-                _material.SetInt("_ZWrite", 1);
-                _material.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
-                _material.renderQueue = 2000;
-                _material.color = _baseColor;
-                _material.EnableKeyword("_EMISSION");
-                _material.SetColor("_EmissionColor", _baseColor * 2.0f);
+                _renderer.sharedMaterial = active ? _cloakMat : _opaqueMat;
             }
         }
 

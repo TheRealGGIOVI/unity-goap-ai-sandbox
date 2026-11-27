@@ -4,8 +4,8 @@ using UnityEngine;
 namespace GoapSandbox.DebugTools
 {
     /// <summary>
-    /// Renders a real-time raycast-clipped 3D vision cone on the ground for a TacticalGoapAgent,
-    /// color-coded by AI alert state (Cyan = Patrol, Amber = Investigate/Sighting, Red = Combat).
+    /// Renders a real-time raycast-clipped 3D vision cone on the ground for a TacticalGoapAgent
+    /// using pre-allocated mesh buffers (zero per-frame heap allocations).
     /// </summary>
     [RequireComponent(typeof(AgentSensors))]
     public sealed class VisionConeVisualizer : MonoBehaviour
@@ -19,6 +19,10 @@ namespace GoapSandbox.DebugTools
         private MeshRenderer _meshRenderer;
         private Mesh _mesh;
         private Material _material;
+
+        private Vector3[] _vertices;
+        private Vector3[] _normals;
+        private int[] _triangles;
 
         private static readonly Color PatrolColor = new Color(0.05f, 0.85f, 1f, 0.22f);
         private static readonly Color DronePatrolColor = new Color(1f, 0.72f, 0.15f, 0.22f);
@@ -37,8 +41,28 @@ namespace GoapSandbox.DebugTools
             _meshFilter = coneObj.AddComponent<MeshFilter>();
             _meshRenderer = coneObj.AddComponent<MeshRenderer>();
 
+            int vertexCount = rayCount + 2;
+            _vertices = new Vector3[vertexCount];
+            _normals = new Vector3[vertexCount];
+            _triangles = new int[rayCount * 3];
+
+            for (int i = 0; i < vertexCount; i++)
+            {
+                _normals[i] = Vector3.up;
+            }
+            for (int i = 0; i < rayCount; i++)
+            {
+                int triIdx = i * 3;
+                _triangles[triIdx] = 0;
+                _triangles[triIdx + 1] = i + 1;
+                _triangles[triIdx + 2] = i + 2;
+            }
+
             _mesh = new Mesh { name = "VisionCone" };
             _mesh.MarkDynamic();
+            _mesh.vertices = _vertices;
+            _mesh.normals = _normals;
+            _mesh.triangles = _triangles;
             _meshFilter.mesh = _mesh;
 
             Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
@@ -48,6 +72,12 @@ namespace GoapSandbox.DebugTools
             _meshRenderer.material = _material;
             _meshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             _meshRenderer.receiveShadows = false;
+        }
+
+        private void OnDestroy()
+        {
+            if (_mesh != null) Destroy(_mesh);
+            if (_material != null) Destroy(_material);
         }
 
         private void LateUpdate()
@@ -62,7 +92,6 @@ namespace GoapSandbox.DebugTools
 
             if (!_meshRenderer.enabled) _meshRenderer.enabled = true;
 
-            // Keep cone projected near ground even for hovering DroneScout
             float coneLocalY = -transform.position.y + heightOffset;
             _meshFilter.transform.localPosition = new Vector3(0f, coneLocalY, 0f);
 
@@ -93,20 +122,16 @@ namespace GoapSandbox.DebugTools
             float viewDist = _sensors.ViewDistance;
             LayerMask mask = _sensors.OcclusionMask;
 
-            int vertexCount = rayCount + 2;
-            var vertices = new Vector3[vertexCount];
-            var triangles = new int[rayCount * 3];
-
-            vertices[0] = Vector3.zero;
+            _vertices[0] = Vector3.zero;
             float startAngle = -viewAngle * 0.5f;
             float angleStep = viewAngle / rayCount;
-
             Vector3 rayOrigin = new Vector3(transform.position.x, 1.0f, transform.position.z);
 
             for (int i = 0; i <= rayCount; i++)
             {
                 float localAngle = startAngle + angleStep * i;
-                Vector3 worldDir = Quaternion.Euler(0f, localAngle, 0f) * transform.forward;
+                Quaternion rot = Quaternion.Euler(0f, localAngle, 0f);
+                Vector3 worldDir = rot * transform.forward;
                 float hitDist = viewDist;
 
                 if (Physics.Raycast(rayOrigin, worldDir, out RaycastHit hit, viewDist, mask, QueryTriggerInteraction.Ignore))
@@ -118,22 +143,11 @@ namespace GoapSandbox.DebugTools
                     }
                 }
 
-                Vector3 localDir = Quaternion.Euler(0f, localAngle, 0f) * Vector3.forward;
-                vertices[i + 1] = localDir * hitDist;
-
-                if (i < rayCount)
-                {
-                    int triIdx = i * 3;
-                    triangles[triIdx] = 0;
-                    triangles[triIdx + 1] = i + 1;
-                    triangles[triIdx + 2] = i + 2;
-                }
+                _vertices[i + 1] = (rot * Vector3.forward) * hitDist;
             }
 
-            _mesh.Clear();
-            _mesh.vertices = vertices;
-            _mesh.triangles = triangles;
-            _mesh.RecalculateNormals();
+            _mesh.vertices = _vertices;
+            _mesh.RecalculateBounds();
         }
 
         private static void ConfigureTransparentMaterial(Material mat)

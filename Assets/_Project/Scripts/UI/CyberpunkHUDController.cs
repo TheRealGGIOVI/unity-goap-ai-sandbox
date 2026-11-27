@@ -44,11 +44,13 @@ namespace GoapSandbox.UI
         private static readonly Color TextMuted = new Color(0.62f, 0.72f, 0.84f, 1f);
 
         private readonly List<TacticalGoapAgent> _agents = new List<TacticalGoapAgent>();
+        private readonly List<AgentSensors> _agentSensors = new List<AgentSensors>();
         private readonly List<HackTerminal> _terminals = new List<HackTerminal>();
         private readonly List<SecurityTurret> _turrets = new List<SecurityTurret>();
         private readonly List<AgentCardUI> _agentCards = new List<AgentCardUI>();
         private readonly List<FloatingLabel> _agentLabels = new List<FloatingLabel>();
         private readonly List<FloatingLabel> _worldPromptLabels = new List<FloatingLabel>();
+        private readonly StringBuilder _planSb = new StringBuilder(128);
 
         private IntruderController _intruder;
         private LevelManager _levelManager;
@@ -92,7 +94,10 @@ namespace GoapSandbox.UI
         private UnityEngine.UI.Text _nextSectorBtnText;
 
         private GameObject _pingMarker;
+        private Material _pingMarkerMat;
         private float _pingMarkerTimer;
+        private float _textRefreshTimer;
+        private const float TextRefreshInterval = 0.1f;
 
         public void Initialize(
             List<TacticalGoapAgent> agents,
@@ -102,7 +107,15 @@ namespace GoapSandbox.UI
             List<SecurityTurret> turrets)
         {
             _agents.Clear();
-            if (agents != null) _agents.AddRange(agents);
+            _agentSensors.Clear();
+            if (agents != null)
+            {
+                _agents.AddRange(agents);
+                for (int i = 0; i < _agents.Count; i++)
+                {
+                    _agentSensors.Add(_agents[i] != null ? _agents[i].GetComponent<AgentSensors>() : null);
+                }
+            }
             _terminals.Clear();
             if (terminals != null) _terminals.AddRange(terminals);
             _turrets.Clear();
@@ -111,6 +124,7 @@ namespace GoapSandbox.UI
             _intruder = intruder;
             _levelManager = levelManager;
             _mainCam = Camera.main;
+            _textRefreshTimer = 0f;
 
             EnsurePingMarker();
             EnsureEventSystem();
@@ -119,6 +133,11 @@ namespace GoapSandbox.UI
             EnsureFloatingLabelPools();
 
             if (_endModal != null) _endModal.SetActive(false);
+        }
+
+        private void OnDestroy()
+        {
+            if (_pingMarkerMat != null) Destroy(_pingMarkerMat);
         }
 
         private void Update()
@@ -171,17 +190,34 @@ namespace GoapSandbox.UI
             CyberpunkAudioSynth.Instance?.PlayPing();
             CyberpunkVFXManager.Instance?.SpawnShockwave(flatPoint, NeonAmber, 6.5f, 0.55f);
 
-            for (int i = 0; i < _agents.Count; i++)
+            for (int i = 0; i < _agentSensors.Count; i++)
             {
-                TacticalGoapAgent agent = _agents[i];
-                if (agent == null || agent.IsNeutralized) continue;
-                agent.GetComponent<AgentSensors>()?.ReceiveAcousticPing(flatPoint);
+                if (_agents[i] == null || _agents[i].IsNeutralized || _agentSensors[i] == null) continue;
+                _agentSensors[i].ReceiveAcousticPing(flatPoint);
             }
         }
 
         private void RefreshHudText()
         {
             if (_levelManager == null) return;
+
+            if (_intruder != null)
+            {
+                float hpPct = Mathf.Clamp01(_intruder.Health / Mathf.Max(1f, _intruder.MaxHealth));
+                _hpFill.rectTransform.anchorMax = new Vector2(hpPct, 1f);
+
+                float enPct = Mathf.Clamp01(_intruder.Energy / Mathf.Max(1f, _intruder.MaxEnergy));
+                _energyFill.rectTransform.anchorMax = new Vector2(enPct, 1f);
+            }
+
+            if (_levelManager.State != MatchState.Playing && _endModal != null && !_endModal.activeSelf)
+            {
+                ShowEndScreen(_levelManager.State == MatchState.Victory);
+            }
+
+            _textRefreshTimer -= Time.deltaTime;
+            if (_textRefreshTimer > 0f) return;
+            _textRefreshTimer = TextRefreshInterval;
 
             int mins = Mathf.FloorToInt(_levelManager.ElapsedTime / 60f);
             int secs = Mathf.FloorToInt(_levelManager.ElapsedTime % 60f);
@@ -197,12 +233,7 @@ namespace GoapSandbox.UI
 
             if (_intruder != null)
             {
-                float hpPct = Mathf.Clamp01(_intruder.Health / Mathf.Max(1f, _intruder.MaxHealth));
-                _hpFill.rectTransform.anchorMax = new Vector2(hpPct, 1f);
                 _hpText.text = string.Format("HP  {0:0} / {1:0}", _intruder.Health, _intruder.MaxHealth);
-
-                float enPct = Mathf.Clamp01(_intruder.Energy / Mathf.Max(1f, _intruder.MaxEnergy));
-                _energyFill.rectTransform.anchorMax = new Vector2(enPct, 1f);
                 _energyText.text = string.Format("NRG {0:0} / {1:0}", _intruder.Energy, _intruder.MaxEnergy);
 
                 _dashSlotText.text = _intruder.IsDashReady
@@ -253,27 +284,22 @@ namespace GoapSandbox.UI
                     string metrics = plan != null ? string.Format("{0}n / {1:0.000}ms", plan.NodesExpanded, plan.ElapsedMilliseconds) : "-";
                     card.Status.text = string.Format("Goal: {0}  |  Act: {1}  ({2})", goalName, actName, metrics);
 
-                    var sb = new StringBuilder("Plan: ");
+                    _planSb.Clear();
+                    _planSb.Append("Plan: ");
                     if (agent.IsNeutralized)
                     {
-                        sb.Append("NEUTRALIZED");
+                        _planSb.Append("NEUTRALIZED");
                     }
                     else
                     {
-                        if (agent.CurrentAction != null) sb.Append("[").Append(agent.CurrentAction.Name).Append("]");
-                        IReadOnlyList<GoapAction> rem = agent.RemainingPlan;
-                        for (int q = 0; q < rem.Count; q++)
+                        if (agent.CurrentAction != null) _planSb.Append("[").Append(agent.CurrentAction.Name).Append("]");
+                        foreach (GoapAction queued in agent.RemainingPlan)
                         {
-                            sb.Append(" -> ").Append(rem[q].Name);
+                            _planSb.Append(" -> ").Append(queued.Name);
                         }
                     }
-                    card.PlanText.text = sb.ToString();
+                    card.PlanText.text = _planSb.ToString();
                 }
-            }
-
-            if (_levelManager.State != MatchState.Playing && _endModal != null && !_endModal.activeSelf)
-            {
-                ShowEndScreen(_levelManager.State == MatchState.Victory);
             }
         }
 
@@ -443,11 +469,11 @@ namespace GoapSandbox.UI
             _pingMarker.name = "AcousticPingMarker";
             _pingMarker.transform.localScale = new Vector3(1.4f, 0.05f, 1.4f);
             Destroy(_pingMarker.GetComponent<Collider>());
-            Material mat = new Material(Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
-            mat.color = NeonAmber;
-            mat.EnableKeyword("_EMISSION");
-            mat.SetColor("_EmissionColor", NeonAmber * 2.5f);
-            _pingMarker.GetComponent<Renderer>().material = mat;
+            _pingMarkerMat = new Material(Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
+            _pingMarkerMat.color = NeonAmber;
+            _pingMarkerMat.EnableKeyword("_EMISSION");
+            _pingMarkerMat.SetColor("_EmissionColor", NeonAmber * 2.5f);
+            _pingMarker.GetComponent<Renderer>().sharedMaterial = _pingMarkerMat;
             _pingMarker.SetActive(false);
         }
 

@@ -38,9 +38,14 @@ namespace GoapSandbox.Gameplay
             }
         }
 
+        private void OnDestroy()
+        {
+            if (_mat != null) Destroy(_mat);
+        }
+
         private void Update()
         {
-            if (IsHacked || _intruder == null) return;
+            if (!LevelManager.IsMatchActive || IsHacked || _intruder == null) return;
 
             float dist = Vector3.Distance(
                 new Vector3(transform.position.x, 0f, transform.position.z),

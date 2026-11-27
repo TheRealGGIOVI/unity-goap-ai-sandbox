@@ -23,12 +23,17 @@ namespace GoapSandbox.Gameplay
         public void Initialize(Transform intruder)
         {
             _intruder = intruder;
-            var renderer = GetComponent<Renderer>();
-            if (renderer != null)
+            Renderer r = GetComponent<Renderer>();
+            if (r != null)
             {
-                _mat = renderer.material;
+                _mat = r.material;
                 SetUnlocked(false);
             }
+        }
+
+        private void OnDestroy()
+        {
+            if (_mat != null) Destroy(_mat);
         }
 
         public void SetUnlocked(bool unlocked)
@@ -44,7 +49,7 @@ namespace GoapSandbox.Gameplay
 
         private void Update()
         {
-            if (!IsUnlocked || _triggered || _intruder == null) return;
+            if (!LevelManager.IsMatchActive || !IsUnlocked || _triggered || _intruder == null) return;
 
             float dist = Vector3.Distance(
                 new Vector3(transform.position.x, 0f, transform.position.z),

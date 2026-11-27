@@ -34,7 +34,8 @@ namespace GoapSandbox.GOAP
     }
 
     /// <summary>
-    /// Forward A* GOAP Planner that synthesizes minimum-cost action sequences from current beliefs to a goal.
+    /// Forward A* GOAP Planner using a binary min-heap open set to synthesize
+    /// minimum-cost action sequences from current beliefs to a goal.
     /// </summary>
     public sealed class GoapPlanner
     {
@@ -45,7 +46,7 @@ namespace GoapSandbox.GOAP
             public PlanNode Parent { get; }
             public float G { get; }
             public float H { get; }
-            public float F => G + H;
+            public float F { get; }
 
             public PlanNode(WorldState state, GoapAction action, PlanNode parent, float g, float h)
             {
@@ -54,6 +55,88 @@ namespace GoapSandbox.GOAP
                 Parent = parent;
                 G = g;
                 H = h;
+                F = g + h;
+            }
+        }
+
+        private readonly struct UsableAction
+        {
+            public readonly GoapAction Action;
+            public readonly float Cost;
+
+            public UsableAction(GoapAction action, float cost)
+            {
+                Action = action;
+                Cost = cost;
+            }
+        }
+
+        private sealed class PlanNodeMinHeap
+        {
+            private readonly List<PlanNode> _items = new List<PlanNode>(32);
+
+            public int Count => _items.Count;
+
+            public void Push(PlanNode node)
+            {
+                _items.Add(node);
+                SiftUp(_items.Count - 1);
+            }
+
+            public PlanNode Pop()
+            {
+                PlanNode root = _items[0];
+                int lastIdx = _items.Count - 1;
+                _items[0] = _items[lastIdx];
+                _items.RemoveAt(lastIdx);
+                if (_items.Count > 0)
+                {
+                    SiftDown(0);
+                }
+                return root;
+            }
+
+            private void SiftUp(int index)
+            {
+                PlanNode item = _items[index];
+                while (index > 0)
+                {
+                    int parentIdx = (index - 1) >> 1;
+                    PlanNode parent = _items[parentIdx];
+                    if (Compare(item, parent) >= 0) break;
+                    _items[index] = parent;
+                    index = parentIdx;
+                }
+                _items[index] = item;
+            }
+
+            private void SiftDown(int index)
+            {
+                int count = _items.Count;
+                PlanNode item = _items[index];
+                while (true)
+                {
+                    int left = (index << 1) + 1;
+                    if (left >= count) break;
+
+                    int smallest = left;
+                    int right = left + 1;
+                    if (right < count && Compare(_items[right], _items[left]) < 0)
+                    {
+                        smallest = right;
+                    }
+
+                    if (Compare(_items[smallest], item) >= 0) break;
+                    _items[index] = _items[smallest];
+                    index = smallest;
+                }
+                _items[index] = item;
+            }
+
+            private static int Compare(PlanNode a, PlanNode b)
+            {
+                int fCmp = a.F.CompareTo(b.F);
+                return fCmp != 0 ? fCmp : a.H.CompareTo(b.H);
             }
         }
 
@@ -75,8 +158,9 @@ namespace GoapSandbox.GOAP
             var sortedGoals = new List<GoapGoal>(goals);
             sortedGoals.Sort((a, b) => b.GetPriority().CompareTo(a.GetPriority()));
 
-            foreach (GoapGoal goal in sortedGoals)
+            for (int i = 0; i < sortedGoals.Count; i++)
             {
+                GoapGoal goal = sortedGoals[i];
                 if (goal.GetPriority() <= 0f) continue;
                 if (currentState.Satisfies(goal.DesiredState)) continue;
 
@@ -106,17 +190,18 @@ namespace GoapSandbox.GOAP
                 return new PlanResult(true, goal, Array.Empty<GoapAction>(), 0f, 0, stopwatch.Elapsed.TotalMilliseconds);
             }
 
-            // Filter usable actions once per planning query.
-            var usableActions = new List<GoapAction>(availableActions.Count);
+            // Filter usable actions and cache dynamic costs once per planning query.
+            var usableActions = new List<UsableAction>(availableActions.Count);
             for (int i = 0; i < availableActions.Count; i++)
             {
-                if (availableActions[i].IsAvailable())
+                GoapAction action = availableActions[i];
+                if (action.IsAvailable())
                 {
-                    usableActions.Add(availableActions[i]);
+                    usableActions.Add(new UsableAction(action, action.GetCost()));
                 }
             }
 
-            var openList = new List<PlanNode>();
+            var openHeap = new PlanNodeMinHeap();
             var bestCostByState = new Dictionary<WorldState, float>();
 
             var startNode = new PlanNode(
@@ -126,24 +211,14 @@ namespace GoapSandbox.GOAP
                 0f,
                 currentState.CountUnsatisfied(goal.DesiredState));
 
-            openList.Add(startNode);
+            openHeap.Push(startNode);
             bestCostByState[startNode.State] = 0f;
 
             int nodesExpanded = 0;
 
-            while (openList.Count > 0 && nodesExpanded < _maxIterations)
+            while (openHeap.Count > 0 && nodesExpanded < _maxIterations)
             {
-                int bestIndex = 0;
-                for (int i = 1; i < openList.Count; i++)
-                {
-                    if (openList[i].F < openList[bestIndex].F)
-                    {
-                        bestIndex = i;
-                    }
-                }
-
-                PlanNode current = openList[bestIndex];
-                openList.RemoveAt(bestIndex);
+                PlanNode current = openHeap.Pop();
 
                 if (bestCostByState.TryGetValue(current.State, out float recordedG) && current.G > recordedG)
                 {
@@ -167,14 +242,14 @@ namespace GoapSandbox.GOAP
 
                 for (int i = 0; i < usableActions.Count; i++)
                 {
-                    GoapAction action = usableActions[i];
-                    if (!current.State.Satisfies(action.Preconditions))
+                    UsableAction entry = usableActions[i];
+                    if (!current.State.Satisfies(entry.Action.Preconditions))
                     {
                         continue;
                     }
 
-                    WorldState nextState = current.State.WithApplied(action.Effects);
-                    float nextG = current.G + action.GetCost();
+                    WorldState nextState = current.State.WithApplied(entry.Action.Effects);
+                    float nextG = current.G + entry.Cost;
 
                     if (bestCostByState.TryGetValue(nextState, out float existingG) && nextG >= existingG)
                     {
@@ -183,7 +258,7 @@ namespace GoapSandbox.GOAP
 
                     bestCostByState[nextState] = nextG;
                     float h = nextState.CountUnsatisfied(goal.DesiredState);
-                    openList.Add(new PlanNode(nextState, action, current, nextG, h));
+                    openHeap.Push(new PlanNode(nextState, entry.Action, current, nextG, h));
                 }
             }
 
