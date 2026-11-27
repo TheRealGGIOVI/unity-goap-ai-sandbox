@@ -34,8 +34,21 @@ namespace GoapSandbox.UI
             public UnityEngine.UI.Text Label;
         }
 
-        private static readonly Color BgDark = new Color(0.04f, 0.06f, 0.11f, 0.88f);
-        private static readonly Color BgCard = new Color(0.07f, 0.10f, 0.17f, 0.92f);
+        private sealed class AbilitySlotUI
+        {
+            public UnityEngine.UI.Image Background;
+            public UnityEngine.UI.Image TopAccent;
+            public UnityEngine.UI.Image CooldownFill;
+            public UnityEngine.UI.Text TitleText;
+            public UnityEngine.UI.Text StatusText;
+        }
+
+        private static readonly Color BgDark = new Color(0.03f, 0.05f, 0.09f, 0.94f);
+        private static readonly Color BgCard = new Color(0.07f, 0.10f, 0.17f, 0.94f);
+        private static readonly Color SlotBgReady = new Color(0.08f, 0.16f, 0.25f, 0.96f);
+        private static readonly Color SlotBgCooldown = new Color(0.06f, 0.07f, 0.11f, 0.85f);
+        private static readonly Color SlotBgActive = new Color(0.07f, 0.34f, 0.20f, 0.98f);
+        private static readonly Color SlotBgAlert = new Color(0.38f, 0.22f, 0.04f, 0.98f);
         private static readonly Color NeonCyan = new Color(0.05f, 0.90f, 1.0f, 1f);
         private static readonly Color NeonMagenta = new Color(1.0f, 0.16f, 0.52f, 1f);
         private static readonly Color NeonGreen = new Color(0.15f, 1.0f, 0.53f, 1f);
@@ -70,10 +83,11 @@ namespace GoapSandbox.UI
         private UnityEngine.UI.Text _hpText;
         private UnityEngine.UI.Image _energyFill;
         private UnityEngine.UI.Text _energyText;
-        private UnityEngine.UI.Text _dashSlotText;
-        private UnityEngine.UI.Text _empSlotText;
-        private UnityEngine.UI.Text _cloakSlotText;
-        private UnityEngine.UI.Text _takedownSlotText;
+        private AbilitySlotUI _dashSlot;
+        private AbilitySlotUI _empSlot;
+        private AbilitySlotUI _cloakSlot;
+        private AbilitySlotUI _takedownSlot;
+        private AbilitySlotUI _interactSlot;
 
         // Left GOAP Inspector UI
         private GameObject _inspectorPanel;
@@ -208,6 +222,10 @@ namespace GoapSandbox.UI
 
                 float enPct = Mathf.Clamp01(_intruder.Energy / Mathf.Max(1f, _intruder.MaxEnergy));
                 _energyFill.rectTransform.anchorMax = new Vector2(enPct, 1f);
+
+                _dashSlot.CooldownFill.rectTransform.anchorMax = new Vector2(1f - _intruder.DashCooldownNormalized, 1f);
+                _empSlot.CooldownFill.rectTransform.anchorMax = new Vector2(1f - _intruder.EmpCooldownNormalized, 1f);
+                _cloakSlot.CooldownFill.rectTransform.anchorMax = new Vector2(_intruder.IsCloaked ? enPct : 1f - _intruder.CloakCooldownNormalized, 1f);
             }
 
             if (_levelManager.State != MatchState.Playing && _endModal != null && !_endModal.activeSelf)
@@ -233,31 +251,38 @@ namespace GoapSandbox.UI
 
             if (_intruder != null)
             {
-                _hpText.text = string.Format("HP  {0:0} / {1:0}", _intruder.Health, _intruder.MaxHealth);
-                _energyText.text = string.Format("NRG {0:0} / {1:0}", _intruder.Energy, _intruder.MaxEnergy);
+                _hpText.text = string.Format("HP   {0:0} / {1:0}", _intruder.Health, _intruder.MaxHealth);
+                _energyText.text = string.Format("NRG  {0:0} / {1:0}", _intruder.Energy, _intruder.MaxEnergy);
 
-                _dashSlotText.text = _intruder.IsDashReady
-                    ? "[SHIFT] DASH\nREADY"
-                    : string.Format("[SHIFT] DASH\n{0:0.0}s", _intruder.DashCooldownRemaining);
-                _dashSlotText.color = _intruder.IsDashReady ? NeonCyan : TextMuted;
+                UpdateSlotVisual(
+                    _dashSlot,
+                    _intruder.IsDashReady,
+                    false,
+                    _intruder.IsDashReady ? "READY" : string.Format("{0:0.0}s", _intruder.DashCooldownRemaining),
+                    NeonCyan);
 
-                _empSlotText.text = _intruder.IsEmpReady
-                    ? "[Q] EMP (35)\nREADY"
+                string empStatus = _intruder.IsEmpReady
+                    ? "READY (35 NRG)"
                     : (_intruder.EmpCooldownRemaining > 0f
-                        ? string.Format("[Q] EMP\n{0:0.0}s", _intruder.EmpCooldownRemaining)
-                        : "[Q] EMP\nLOW NRG");
-                _empSlotText.color = _intruder.IsEmpReady ? NeonCyan : TextMuted;
+                        ? string.Format("{0:0.0}s", _intruder.EmpCooldownRemaining)
+                        : "LOW ENERGY");
+                UpdateSlotVisual(_empSlot, _intruder.IsEmpReady, false, empStatus, NeonCyan);
 
-                _cloakSlotText.text = _intruder.IsCloaked
-                    ? "[C] CLOAK\nACTIVE"
+                string cloakStatus = _intruder.IsCloaked
+                    ? "ACTIVE"
                     : (_intruder.IsCloakReady
-                        ? "[C] CLOAK\nREADY"
-                        : string.Format("[C] CLOAK\n{0:0.0}s", _intruder.CloakCooldownRemaining));
-                _cloakSlotText.color = _intruder.IsCloaked ? NeonGreen : (_intruder.IsCloakReady ? NeonCyan : TextMuted);
+                        ? "READY"
+                        : string.Format("{0:0.0}s", _intruder.CloakCooldownRemaining));
+                UpdateSlotVisual(_cloakSlot, _intruder.IsCloakReady, _intruder.IsCloaked, cloakStatus, _intruder.IsCloaked ? NeonGreen : NeonCyan);
 
                 bool hasTakedown = _intruder.TakedownCandidate != null;
-                _takedownSlotText.text = hasTakedown ? "[F] TAKEDOWN\nEXECUTE!" : "[F] TAKEDOWN\nBEHIND / EMP";
-                _takedownSlotText.color = hasTakedown ? NeonAmber : TextMuted;
+                _takedownSlot.Background.color = hasTakedown ? SlotBgAlert : SlotBgCooldown;
+                _takedownSlot.TopAccent.color = hasTakedown ? NeonAmber : TextMuted;
+                _takedownSlot.CooldownFill.color = hasTakedown ? NeonAmber : new Color(0.3f, 0.35f, 0.42f, 0.5f);
+                _takedownSlot.CooldownFill.rectTransform.anchorMax = new Vector2(hasTakedown ? 1f : 0f, 1f);
+                _takedownSlot.TitleText.color = hasTakedown ? Color.white : TextLight;
+                _takedownSlot.StatusText.color = hasTakedown ? NeonAmber : TextMuted;
+                _takedownSlot.StatusText.text = hasTakedown ? "EXECUTE NOW!" : "BEHIND / EMP";
 
                 if (_autoWanderBtnText != null)
                 {
@@ -534,18 +559,28 @@ namespace GoapSandbox.UI
 
         private void BuildNetrunnerBar(Transform parent)
         {
-            GameObject panel = CreatePanel("NetrunnerBar", parent, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 18f), new Vector2(760f, 118f), BgDark, NeonMagenta);
+            GameObject panel = CreatePanel("NetrunnerBar", parent, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 16f), new Vector2(920f, 154f), BgDark, NeonMagenta);
 
-            // HP & Energy Bars
-            CreateFillBar(panel.transform, new Vector2(18f, -14f), new Vector2(350f, 22f), new Color(0.24f, 0.08f, 0.14f, 1f), NeonMagenta, out _hpFill, out _hpText);
-            CreateFillBar(panel.transform, new Vector2(392f, -14f), new Vector2(350f, 22f), new Color(0.06f, 0.18f, 0.26f, 1f), NeonCyan, out _energyFill, out _energyText);
+            // High-contrast HP & Energy Bars
+            CreateFillBar(panel.transform, new Vector2(20f, -14f), new Vector2(432f, 30f), new Color(0.20f, 0.06f, 0.11f, 1f), new Color(0.84f, 0.10f, 0.36f, 1f), out _hpFill, out _hpText);
+            CreateFillBar(panel.transform, new Vector2(468f, -14f), new Vector2(432f, 30f), new Color(0.04f, 0.13f, 0.20f, 1f), new Color(0.00f, 0.56f, 0.78f, 1f), out _energyFill, out _energyText);
 
-            // 5 Ability Slots
-            _dashSlotText = CreateAbilitySlot(panel.transform, 18f, "[SHIFT] DASH\nREADY", NeonCyan);
-            _empSlotText = CreateAbilitySlot(panel.transform, 165f, "[Q] EMP (35)\nREADY", NeonCyan);
-            _cloakSlotText = CreateAbilitySlot(panel.transform, 312f, "[C] CLOAK\nREADY", NeonCyan);
-            _takedownSlotText = CreateAbilitySlot(panel.transform, 459f, "[F] TAKEDOWN\nBEHIND / EMP", NeonAmber);
-            CreateAbilitySlot(panel.transform, 606f, "[LMB] PING\n[E] HACK", TextLight);
+            // 5 Spacious Ability Cards (168x88, 10px gap)
+            _dashSlot = CreateAbilitySlot(panel.transform, 20f, "[SHIFT] DASH", "READY", NeonCyan);
+            _empSlot = CreateAbilitySlot(panel.transform, 198f, "[Q] EMP", "READY (35 NRG)", NeonCyan);
+            _cloakSlot = CreateAbilitySlot(panel.transform, 376f, "[C] CLOAK", "READY", NeonCyan);
+            _takedownSlot = CreateAbilitySlot(panel.transform, 554f, "[F] TAKEDOWN", "BEHIND / EMP", NeonAmber);
+            _interactSlot = CreateAbilitySlot(panel.transform, 732f, "[LMB] PING", "[E] HACK", TextLight);
+        }
+
+        private static void UpdateSlotVisual(AbilitySlotUI slot, bool isReady, bool isActive, string status, Color accentColor)
+        {
+            slot.Background.color = isActive ? SlotBgActive : (isReady ? SlotBgReady : SlotBgCooldown);
+            slot.TopAccent.color = (isReady || isActive) ? accentColor : TextMuted;
+            slot.CooldownFill.color = (isReady || isActive) ? accentColor : new Color(0.32f, 0.42f, 0.52f, 0.7f);
+            slot.TitleText.color = (isReady || isActive) ? Color.white : TextMuted;
+            slot.StatusText.color = isActive ? NeonGreen : (isReady ? accentColor : TextMuted);
+            slot.StatusText.text = status;
         }
 
         private void BuildInspectorPanel(Transform parent)
@@ -760,15 +795,69 @@ namespace GoapSandbox.UI
             fillImg.color = fillColor;
             fillImg.raycastTarget = false;
 
-            label = CreateText("BarLabel", track.transform, Vector2.zero, Vector2.zero, 13, FontStyle.Bold, TextLight, TextAnchor.MiddleCenter, stretch: true);
+            label = CreateText("BarLabel", track.transform, Vector2.zero, Vector2.zero, 17, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter, stretch: true);
+            AddTextShadow(label);
         }
 
-        private UnityEngine.UI.Text CreateAbilitySlot(Transform parent, float x, string text, Color color)
+        private AbilitySlotUI CreateAbilitySlot(Transform parent, float x, string title, string initialStatus, Color accentColor)
         {
-            GameObject slot = CreatePanel("AbilitySlot", parent, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(x, 14f), new Vector2(136f, 54f), BgCard, null);
-            UnityEngine.UI.Text lbl = CreateText("Text", slot.transform, Vector2.zero, Vector2.zero, 13, FontStyle.Bold, color, TextAnchor.MiddleCenter, stretch: true);
-            lbl.text = text;
-            return lbl;
+            GameObject slot = CreatePanel("AbilitySlot_" + title, parent, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(x, 14f), new Vector2(168f, 88f), SlotBgReady, accentColor);
+            UnityEngine.UI.Image bg = slot.GetComponent<UnityEngine.UI.Image>();
+            bg.raycastTarget = false;
+
+            Transform topAccentTf = slot.transform.Find("TopAccent");
+            UnityEngine.UI.Image topAccent = topAccentTf != null ? topAccentTf.GetComponent<UnityEngine.UI.Image>() : null;
+            if (topAccent != null)
+            {
+                topAccent.rectTransform.sizeDelta = new Vector2(0f, 4f);
+            }
+
+            UnityEngine.UI.Text titleTxt = CreateText("Title", slot.transform, new Vector2(6f, -10f), new Vector2(156f, 30f), 16, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter);
+            titleTxt.text = title;
+            AddTextShadow(titleTxt);
+
+            UnityEngine.UI.Text statusTxt = CreateText("Status", slot.transform, new Vector2(6f, -44f), new Vector2(156f, 28f), 14, FontStyle.Bold, accentColor, TextAnchor.MiddleCenter);
+            statusTxt.text = initialStatus;
+            AddTextShadow(statusTxt);
+
+            GameObject cdTrack = new GameObject("CooldownTrack");
+            cdTrack.transform.SetParent(slot.transform, false);
+            RectTransform cdRt = cdTrack.AddComponent<RectTransform>();
+            cdRt.anchorMin = new Vector2(0f, 0f);
+            cdRt.anchorMax = new Vector2(1f, 0f);
+            cdRt.pivot = new Vector2(0.5f, 0f);
+            cdRt.anchoredPosition = Vector2.zero;
+            cdRt.sizeDelta = new Vector2(0f, 6f);
+            UnityEngine.UI.Image cdTrackImg = cdTrack.AddComponent<UnityEngine.UI.Image>();
+            cdTrackImg.color = new Color(0.02f, 0.03f, 0.06f, 0.95f);
+            cdTrackImg.raycastTarget = false;
+
+            GameObject cdFillObj = new GameObject("CooldownFill");
+            cdFillObj.transform.SetParent(cdTrack.transform, false);
+            RectTransform fillRt = cdFillObj.AddComponent<RectTransform>();
+            fillRt.anchorMin = Vector2.zero;
+            fillRt.anchorMax = Vector2.one;
+            fillRt.offsetMin = Vector2.zero;
+            fillRt.offsetMax = Vector2.zero;
+            UnityEngine.UI.Image cdFill = cdFillObj.AddComponent<UnityEngine.UI.Image>();
+            cdFill.color = accentColor;
+            cdFill.raycastTarget = false;
+
+            return new AbilitySlotUI
+            {
+                Background = bg,
+                TopAccent = topAccent,
+                CooldownFill = cdFill,
+                TitleText = titleTxt,
+                StatusText = statusTxt
+            };
+        }
+
+        private static void AddTextShadow(UnityEngine.UI.Text text)
+        {
+            UnityEngine.UI.Shadow shadow = text.gameObject.AddComponent<UnityEngine.UI.Shadow>();
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.9f);
+            shadow.effectDistance = new Vector2(1.5f, -1.5f);
         }
 
         private static string GetArchetypeShort(AgentArchetype arch)
