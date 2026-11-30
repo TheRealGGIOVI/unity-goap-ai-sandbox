@@ -142,3 +142,11 @@ You can also click **`RUN A* BENCHMARK`** directly inside the game's GOAP Inspec
 ## Author
 
 Built as part of an **AI & Game Technology** portfolio (BSc in AI & Computing).
+
+
+---
+
+## License & Copyright
+
+Copyright © 2026 **Gio (`TheRealGGIOVI`)**. All Rights Reserved.  
+This repository is published strictly for academic and portfolio evaluation. See [LICENSE](LICENSE) for full terms.
