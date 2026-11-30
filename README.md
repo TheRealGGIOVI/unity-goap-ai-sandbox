@@ -6,6 +6,9 @@
 [![Language](https://img.shields.io/badge/Language-C%23%209.0-239120?style=flat&logo=csharp)](https://learn.microsoft.com/en-us/dotnet/csharp/)
 [![AI Architecture](https://img.shields.io/badge/AI-GOAP%20%2B%20A*-blue?style=flat)](#architecture)
 [![Tests](https://img.shields.io/badge/Unit%20Tests-14%2F14%20Passing-brightgreen?style=flat)](#unit-tests--empirical-benchmarks)
+[![Play Live on itch.io](https://img.shields.io/badge/%E2%96%B6%20Play%20Live-itch.io-FA5C5C?style=flat&logo=itch.io&logoColor=white)](https://therealggiovi.itch.io/neon-protocol)
+
+> **▶ Play instantly in your browser or download Windows (.exe):** [therealggiovi.itch.io/neon-protocol](https://therealggiovi.itch.io/neon-protocol)
 
 ---
 
