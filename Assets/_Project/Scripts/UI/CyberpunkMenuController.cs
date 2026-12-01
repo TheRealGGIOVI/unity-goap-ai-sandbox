@@ -507,7 +507,7 @@ namespace GoapSandbox.UI
 
             _toastText = CreateText("ToastText", leftRail.transform, new Vector2(48f, -722f), new Vector2(560f, 44f), 14, FontStyle.Bold, NeonAmber, TextAnchor.MiddleLeft);
             CreateText("FooterCredit", leftRail.transform, new Vector2(48f, -1010f), new Vector2(560f, 28f), 13, FontStyle.Normal, TextMuted, TextAnchor.MiddleLeft).text =
-                "ITU MSc Games Tech Track Portfolio  ·  BSc AI & Computing";
+                "Giovanni Giove (GGIOVI)  ·  GOAP Tactical AI Sandbox  ·  BSc AI & Computing";
 
             // Right Content Showcase Area (anchored right, leaves live 3D arena shining behind!)
             GameObject rightHost = CreatePanel("RightShowcaseHost", _mainMenuRoot.transform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(705f, 0f), new Vector2(1160f, 880f), BgGlass, NeonCyan);
